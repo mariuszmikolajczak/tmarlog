@@ -4,7 +4,10 @@
 //   install time and re-cached on every successful online navigation, so a new deploy's
 //   hashed bundle is available offline right after the first online launch.
 // - Other same-origin GETs: cache-first.
-const VERSION = 'v3';
+// - Metro dev bundles (`/index.ts.bundle?...`, unhashed URL) are never cached or intercepted;
+//   otherwise `expo start --web` would keep serving a stale bundle after code changes.
+const VERSION = 'v4'; // v4: stop caching dev bundles (bump also clears v3 caches that hold one)
+const isDevBundle = (path) => /\.bundle(\?|$)/.test(path);
 const CACHE = `tmarlog-${VERSION}`;
 const STATIC = ['/manifest.json', '/icon-192.png', '/icon-512.png', '/favicon.ico'];
 
@@ -12,7 +15,9 @@ const STATIC = ['/manifest.json', '/icon-192.png', '/icon-512.png', '/favicon.ic
 async function cacheShell(htmlResponse) {
   const cache = await caches.open(CACHE);
   const html = await htmlResponse.clone().text();
-  const assets = [...html.matchAll(/(?:src|href)="(\/[^"]+)"/g)].map((m) => m[1]);
+  const assets = [...html.matchAll(/(?:src|href)="(\/[^"]+)"/g)]
+    .map((m) => m[1])
+    .filter((u) => !isDevBundle(u));
   await Promise.all(
     [...new Set(assets)].map(async (url) => {
       if (await cache.match(url)) return;
@@ -53,6 +58,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
   if (url.pathname.startsWith('/api/')) return; // never cache API responses
+  if (isDevBundle(url.pathname)) return; // dev server: always straight from Metro
 
   if (req.mode === 'navigate') {
     e.respondWith(

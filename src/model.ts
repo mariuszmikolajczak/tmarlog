@@ -1,12 +1,13 @@
-export type EffortType = 'RPE' | 'RIR';
+/** Ramp-up sets come first, then working sets, then drop sets. */
+export type GroupKind = 'ramp' | 'work' | 'drop';
 
-/** One block of identical sets: e.g. 3 x 8 @ 100 kg, RPE 8. Values kept as strings (raw input). */
+/** One block of identical sets: e.g. 3 x 8 @ 100 kg. Values kept as strings (raw input). */
 export type SetGroup = {
   id: string;
+  kind: GroupKind;
   weight: string;
   sets: string;
   reps: string;
-  effort: string;
   /** Cluster set: number of mini-sets per set (reps = reps per mini-set). */
   clusters?: string;
   /** Cluster set: rest between mini-sets, seconds. */
@@ -16,51 +17,125 @@ export type SetGroup = {
 export type Exercise = {
   id: string;
   name: string;
-  effortType: EffortType;
   /** Reps are entered per side: 5 → "5|5", 10 total. */
   perSide?: boolean;
   /** Weight is entered per hand: 20 → "2×20 kg", 40 total. */
   perHand?: boolean;
   /** Show cluster fields (mini-sets, rest) on every set group. */
   cluster?: boolean;
-  main: SetGroup;
-  drops: SetGroup[];
+  /** Set blocks in the order they are performed. Never empty. */
+  groups: SetGroup[];
 };
 
 /** Day index: 0 = Monday ... 6 = Sunday */
 export type Week = { days: Record<number, Exercise[]> };
 
 /** Weeks keyed by the Monday date, 'YYYY-MM-DD' (local time). */
-export type Db = { version: 1; weeks: Record<string, Week> };
+export type Db = { version: 2; weeks: Record<string, Week> };
 
-export const emptyDb = (): Db => ({ version: 1, weeks: {} });
+export const emptyDb = (): Db => ({ version: 2, weeks: {} });
 
 export const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36);
 
-export const newSetGroup = (from?: Partial<SetGroup>): SetGroup => ({
-  weight: '',
-  sets: '',
-  reps: '',
-  effort: '',
-  ...from,
-  id: uid(),
-});
+export const newGroup = (kind: GroupKind, from?: Partial<SetGroup>): SetGroup => {
+  const g: SetGroup = { kind, weight: '', sets: '', reps: '', id: uid() };
+  for (const k of ['weight', 'sets', 'reps', 'clusters', 'restSec'] as const) {
+    if (from?.[k] !== undefined) g[k] = from[k];
+  }
+  return g;
+};
 
 export const newExercise = (): Exercise => ({
   id: uid(),
   name: '',
-  effortType: 'RPE',
-  main: newSetGroup(),
-  drops: [],
+  groups: [newGroup('work')],
 });
 
 /** Deep copy with fresh ids — used when copying a day/week forward. */
 export const cloneExercise = (e: Exercise): Exercise => ({
   ...e,
   id: uid(),
-  main: newSetGroup(e.main),
-  drops: e.drops.map((d) => newSetGroup(d)),
+  groups: e.groups.map((g) => newGroup(g.kind, g)),
 });
+
+// ---- Migration -------------------------------------------------------------
+
+type V1Group = { weight?: string; sets?: string; reps?: string; clusters?: string; restSec?: string };
+type V1Exercise = Omit<Exercise, 'groups'> & { main?: V1Group; drops?: V1Group[] };
+
+/**
+ * Brings any stored/imported DB up to the current version.
+ * v1 → v2: `main` + `drops[]` become one ordered `groups[]` (work, then drops);
+ * RPE/RIR (effort, effortType) is dropped — it lives in the coach's plan.
+ */
+export const migrate = (raw: any): Db => {
+  if (!raw || typeof raw.weeks !== 'object') throw new Error('bad db');
+  if (raw.version === 2) return raw as Db;
+  const weeks: Record<string, Week> = {};
+  for (const [key, week] of Object.entries<any>(raw.weeks)) {
+    const days: Record<number, Exercise[]> = {};
+    for (const [d, list] of Object.entries<V1Exercise[]>(week?.days ?? {})) {
+      days[Number(d)] = list.map((e) => ({
+        id: e.id,
+        name: e.name ?? '',
+        ...(e.perSide && { perSide: true }),
+        ...(e.perHand && { perHand: true }),
+        ...(e.cluster && { cluster: true }),
+        groups: [newGroup('work', e.main), ...(e.drops ?? []).map((g) => newGroup('drop', g))],
+      }));
+    }
+    weeks[key] = { days };
+  }
+  return { version: 2, weeks };
+};
+
+// ---- Group ordering & labels -------------------------------------------------
+
+const KIND_ORDER: Record<GroupKind, number> = { ramp: 0, work: 1, drop: 2 };
+export const KIND_CYCLE: Record<GroupKind, GroupKind> = { ramp: 'work', work: 'drop', drop: 'ramp' };
+
+/** Insert at the natural place for its kind: after the last group of the same or an earlier kind. */
+export const insertGroup = (groups: SetGroup[], g: SetGroup): SetGroup[] => {
+  let at = 0;
+  groups.forEach((x, i) => {
+    if (KIND_ORDER[x.kind] <= KIND_ORDER[g.kind]) at = i + 1;
+  });
+  return [...groups.slice(0, at), g, ...groups.slice(at)];
+};
+
+/** Change a group's kind and move it to the natural place for the new kind. */
+export const changeKind = (groups: SetGroup[], id: string, kind: GroupKind): SetGroup[] => {
+  const g = groups.find((x) => x.id === id);
+  if (!g) return groups;
+  return insertGroup(groups.filter((x) => x.id !== id), { ...g, kind });
+};
+
+export const moveGroup = (groups: SetGroup[], from: number, to: number): SetGroup[] => {
+  if (from === to) return groups;
+  const next = [...groups];
+  const [g] = next.splice(from, 1);
+  next.splice(to, 0, g);
+  return next;
+};
+
+/** 1-based position of groups[i] among groups of the same kind. */
+const ordinal = (groups: SetGroup[], i: number) =>
+  groups.slice(0, i + 1).filter((g) => g.kind === groups[i].kind).length;
+
+export const groupLabel = (groups: SetGroup[], i: number) => {
+  const { kind } = groups[i];
+  const n = ordinal(groups, i);
+  if (kind === 'ramp') return `Rampa ${n}`;
+  if (kind === 'drop') return `Drop ${n}`;
+  return groups.filter((g) => g.kind === 'work').length === 1 ? 'Seria główna' : `Seria ${n}`;
+};
+
+/** Matching group from last time: same kind, same position among that kind. */
+export const previousGroup = (prev: Exercise | undefined, groups: SetGroup[], i: number) => {
+  if (!prev) return undefined;
+  const n = ordinal(groups, i);
+  return prev.groups.filter((g) => g.kind === groups[i].kind)[n - 1];
+};
 
 export const dayExercises = (db: Db, weekKey: string, day: number): Exercise[] =>
   db.weeks[weekKey]?.days[day] ?? [];
@@ -100,7 +175,7 @@ export const findPrevious = (
   return undefined;
 };
 
-type FormatOpts = Pick<Exercise, 'effortType' | 'perSide' | 'perHand' | 'cluster'>;
+type FormatOpts = Pick<Exercise, 'perSide' | 'perHand' | 'cluster'>;
 
 const num = (s: string | undefined) => {
   const n = parseFloat(s ?? '');
@@ -127,7 +202,6 @@ export const formatGroup = (g: SetGroup, ex: FormatOpts) => {
     parts.push(`${g.sets || '?'}×${isCluster(g, ex) ? `(${reps})` : reps}`);
   }
   if (ex.cluster && g.restSec) parts.push(`${g.restSec}s`);
-  if (g.effort) parts.push(`${ex.effortType} ${g.effort}`);
   return parts.join(' · ');
 };
 
