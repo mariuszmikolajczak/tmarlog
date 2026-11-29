@@ -28,6 +28,7 @@ The name is a nod to my coach: **t**rener **Mar**ian **log**.
 - **Cluster sets:** enter the mini-sets per set and the rest between them. A bench press of three sets of five singles with 30 s rest reads `3×(1+1+1+1+1) · 30s`.
 - **Totals at a glance:** every block shows the total load, reps per set and reps across all sets. For example, `łącznie: 40 kg · 10 powt./serię · 30 powt.`, or `1+1+1+1+1 powt./serię` for a cluster.
 - **Progressive overload in one tap:** start a new week by copying the whole previous week or a single day, then just adjust the numbers.
+- **Copy a day anywhere:** copy the current day onto any day of any week. If the target day already has exercises, choose whether to replace them or append the copied ones.
 - **"Last time" hints:** every block shows what you did in the previous week for the same exercise, so you know what to beat.
 - **Offline-first:** works without network after the first visit, and all data is stored on the device.
 - **Backup:** export and import the whole log as JSON.
@@ -70,6 +71,7 @@ The service worker requires HTTPS (or `localhost`).
 
 ```
 App.tsx               screen: week/day navigation, copy flows, backup
+src/CopyDaySheet.tsx  "copy this day to…" picker (any week, any day)
 src/model.ts          data types and domain logic
 src/ExerciseCard.tsx  exercise card: per-side / per-hand / cluster toggles, typed set blocks, drag to reorder
 src/dates.ts          ISO weeks, Monday-keyed week helpers

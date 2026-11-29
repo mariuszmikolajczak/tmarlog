@@ -1,12 +1,14 @@
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { CopyDaySheet } from './src/CopyDaySheet';
 import { ExerciseCard } from './src/ExerciseCard';
 import { DAYS, addWeeks, dayDate, isoWeek, mondayKey, weekRangeLabel, weekdayIndex } from './src/dates';
 import {
   Db,
   Exercise,
   cloneExercise,
+  copyDayTo,
   dayExercises,
   findPrevious,
   migrate,
@@ -35,6 +37,7 @@ export default function App() {
   const [weekKey, setWeekKey] = useState(thisWeek);
   const [day, setDay] = useState(weekdayIndex(today));
   const [dragging, setDragging] = useState(false); // a set block is being dragged: freeze scrolling
+  const [copyOpen, setCopyOpen] = useState(false); // "copy this day to…" sheet
 
   if (!db) {
     return (
@@ -155,6 +158,12 @@ export default function App() {
           <Text style={s.addExText}>+ Dodaj ćwiczenie</Text>
         </Pressable>
 
+        {exercises.length > 0 && (
+          <Pressable onPress={() => setCopyOpen(true)} style={s.secondary}>
+            <Text style={s.secondaryText}>Kopiuj ten dzień na inny…</Text>
+          </Pressable>
+        )}
+
         {sourceWeek && weekHasData(db, weekKey) && (
           <Pressable onPress={copyWeek} style={s.secondary}>
             <Text style={s.secondaryText}>
@@ -165,6 +174,21 @@ export default function App() {
 
         {Platform.OS === 'web' && <Backup db={db} onImport={replace} />}
       </ScrollView>
+
+      {copyOpen && (
+        <CopyDaySheet
+          db={db}
+          source={{ week: weekKey, day }}
+          onCancel={() => setCopyOpen(false)}
+          onCopy={(to, mode) => {
+            update((d) => copyDayTo(d, { week: weekKey, day }, to, mode));
+            setCopyOpen(false);
+            // Show the result: jump to the day we just copied onto.
+            setWeekKey(to.week);
+            setDay(to.day);
+          }}
+        />
+      )}
     </View>
   );
 }

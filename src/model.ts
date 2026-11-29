@@ -140,6 +140,22 @@ export const previousGroup = (prev: Exercise | undefined, groups: SetGroup[], i:
 export const dayExercises = (db: Db, weekKey: string, day: number): Exercise[] =>
   db.weeks[weekKey]?.days[day] ?? [];
 
+/**
+ * Copy one day's exercises (fresh ids) onto any day of any week.
+ * 'replace' overwrites the target day, 'append' adds after what is already there.
+ */
+export const copyDayTo = (
+  db: Db,
+  from: { week: string; day: number },
+  to: { week: string; day: number },
+  mode: 'replace' | 'append',
+): Db => {
+  const copied = dayExercises(db, from.week, from.day).map(cloneExercise);
+  const target = db.weeks[to.week] ?? { days: {} };
+  const list = mode === 'append' ? [...(target.days[to.day] ?? []), ...copied] : copied;
+  return { ...db, weeks: { ...db.weeks, [to.week]: { ...target, days: { ...target.days, [to.day]: list } } } };
+};
+
 export const weekHasData = (db: Db, weekKey: string) =>
   Object.values(db.weeks[weekKey]?.days ?? {}).some((list) => list.length > 0);
 
