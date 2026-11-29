@@ -1,5 +1,5 @@
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { EffortType, Exercise, SetGroup, formatGroup, newSetGroup } from './model';
+import { EffortType, Exercise, SetGroup, formatGroup, groupTotals, newSetGroup } from './model';
 import { C } from './theme';
 
 type Props = {
@@ -18,7 +18,12 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete }: Pro
   const addDrop = () => {
     // Pre-fill a new drop with the previous block's sets/reps (weight left empty).
     const base = ex.drops[ex.drops.length - 1] ?? ex.main;
-    set({ drops: [...ex.drops, newSetGroup({ sets: base.sets, reps: base.reps })] });
+    set({
+      drops: [
+        ...ex.drops,
+        newSetGroup({ sets: base.sets, reps: base.reps, clusters: base.clusters, restSec: base.restSec }),
+      ],
+    });
   };
 
   return (
@@ -37,12 +42,18 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete }: Pro
         </Pressable>
       </View>
 
+      <View style={s.chips}>
+        <Chip label="na stronę" on={!!ex.perSide} onPress={() => set({ perSide: !ex.perSide })} />
+        <Chip label="na rękę" on={!!ex.perHand} onPress={() => set({ perHand: !ex.perHand })} />
+        <Chip label="cluster" on={!!ex.cluster} onPress={() => set({ cluster: !ex.cluster })} />
+      </View>
+
       <GroupRow
         label="Seria główna"
         color={C.accent}
         group={ex.main}
-        effortType={ex.effortType}
-        previous={previous ? formatGroup(previous.main, previous.effortType) : undefined}
+        exercise={ex}
+        previous={previous ? formatGroup(previous.main, previous) : undefined}
         onChange={(main) => set({ main })}
       />
 
@@ -52,10 +63,8 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete }: Pro
           label={`Drop ${i + 1}`}
           color={C.drop}
           group={d}
-          effortType={ex.effortType}
-          previous={
-            previous?.drops[i] ? formatGroup(previous.drops[i], previous.effortType) : undefined
-          }
+          exercise={ex}
+          previous={previous?.drops[i] ? formatGroup(previous.drops[i], previous) : undefined}
           onChange={(g) => updateDrop(i, g)}
           onRemove={() => set({ drops: ex.drops.filter((_, j) => j !== i) })}
         />
@@ -84,22 +93,36 @@ function EffortToggle({ value, onChange }: { value: EffortType; onChange: (v: Ef
   );
 }
 
+function Chip({ label, on, onPress }: { label: string; on: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={[s.chip, on && s.chipOn]}
+      accessibilityRole="switch"
+      accessibilityState={{ checked: on }}
+    >
+      <Text style={[s.chipText, on && s.chipTextOn]}>{on ? `✓ ${label}` : label}</Text>
+    </Pressable>
+  );
+}
+
 type RowProps = {
   label: string;
   color: string;
   group: SetGroup;
-  effortType: EffortType;
+  exercise: Exercise;
   previous?: string;
   onChange: (g: SetGroup) => void;
   onRemove?: () => void;
 };
 
-function GroupRow({ label, color, group, effortType, previous, onChange, onRemove }: RowProps) {
+function GroupRow({ label, color, group, exercise: ex, previous, onChange, onRemove }: RowProps) {
+  const totals = groupTotals(group, ex);
   const field = (key: keyof Omit<SetGroup, 'id'>, caption: string, decimal = false) => (
     <View style={s.field}>
       <Text style={s.caption}>{caption}</Text>
       <TextInput
-        value={group[key]}
+        value={group[key] ?? ''}
         onChangeText={(v) => onChange({ ...group, [key]: v.replace(',', '.') })}
         keyboardType={decimal ? 'decimal-pad' : 'number-pad'}
         inputMode={decimal ? 'decimal' : 'numeric'}
@@ -123,11 +146,20 @@ function GroupRow({ label, color, group, effortType, previous, onChange, onRemov
         )}
       </View>
       <View style={s.fields}>
-        {field('weight', 'kg', true)}
+        {field('weight', ex.perHand ? 'kg/rękę' : 'kg', true)}
         {field('sets', 'serie')}
-        {field('reps', 'powt.')}
-        {field('effort', effortType, true)}
+        {field('reps', ex.perSide ? 'powt./str.' : 'powt.')}
+        {field('effort', ex.effortType, true)}
       </View>
+      {ex.cluster && (
+        <View style={s.fields}>
+          {field('clusters', 'mini-sety')}
+          {field('restSec', 'przerwa s')}
+          <View style={s.field} />
+          <View style={s.field} />
+        </View>
+      )}
+      {totals ? <Text style={s.totals}>łącznie: {totals}</Text> : null}
     </View>
   );
 }
@@ -178,6 +210,18 @@ const s = StyleSheet.create({
     minWidth: 0,
     fontVariant: ['tabular-nums'],
   },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: -4 },
+  chip: {
+    borderColor: C.inputBorder,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  chipOn: { backgroundColor: C.cardBorder, borderColor: C.accent },
+  chipText: { color: C.faint, fontSize: 12, fontWeight: '700' },
+  chipTextOn: { color: C.text },
+  totals: { color: C.muted, fontSize: 12, fontVariant: ['tabular-nums'] },
   addDrop: { alignSelf: 'flex-start', paddingVertical: 4 },
   addDropText: { color: C.drop, fontSize: 14, fontWeight: '600' },
 });
