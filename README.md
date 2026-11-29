@@ -7,7 +7,7 @@
 **▶ Live demo: [tmarlog.codeby.pro](https://tmarlog.codeby.pro)**. Open it on your phone and add it to the home screen to use it like a native app. Data stays in your browser, so feel free to experiment. The UI is currently in Polish (English localisation is on the roadmap).
 
 <p>
-  <img src="docs/screenshot-week.png" width="300" alt="Weekly view: exercises with main sets, drop sets and last week's numbers" />
+  <img src="docs/screenshot-week.png" width="300" alt="Weekly view: a cluster-set bench press, a per-side / per-hand DB step-up, totals and last week's numbers" />
   &nbsp;&nbsp;
   <img src="docs/screenshot-copy.png" width="300" alt="Starting a new week: copy the previous week or a single day" />
 </p>
@@ -22,6 +22,9 @@ The name is a nod to my coach: **t**rener **Mar**ian **log**.
 
 - **Weekly structure:** navigate by ISO week and switch between Monday and Sunday. Days with entries are marked.
 - **Exercises:** each exercise has a **main set block** (weight, sets, reps, RPE or RIR) followed by any number of **drop sets** in the same format.
+- **Unilateral work and dumbbells:** mark an exercise as *per side* and/or *per hand* and enter the numbers for one side. A DB box step-up with 20 kg in each hand and 5 reps per leg reads `2×20 kg · 3×5|5`.
+- **Cluster sets:** enter the mini-sets per set and the rest between them. A bench press of three sets of five singles with 30 s rest reads `3×(1+1+1+1+1) · 30s`.
+- **Totals at a glance:** every block shows the total load, reps per set and reps across all sets. For example, `łącznie: 40 kg · 10 powt./serię · 30 powt.`, or `1+1+1+1+1 powt./serię` for a cluster.
 - **Progressive overload in one tap:** start a new week by copying the whole previous week or a single day, then just adjust the numbers.
 - **"Last time" hints:** every block shows what you did in the previous week for the same exercise, so you know what to beat.
 - **Offline-first:** works without network after the first visit, and all data is stored on the device.
@@ -33,7 +36,7 @@ A few decisions I'd point a reviewer to:
 
 - **One codebase, two targets.** Built with Expo + `react-native-web`. The same components run as a PWA today and can ship as a native iOS/Android app via EAS without a rewrite.
 - **Offline-first by design, not by accident.** A hand-written service worker (`public/sw.js`) caches the app shell. It parses `index.html` at install time so the hashed JS bundle is cached on the *first* visit, not the second. Navigations are network-first, so a new deploy is picked up as soon as the device is online, and stale bundles are evicted.
-- **Simple, sync-ready data model.** The whole log is a document keyed by the week's Monday (`weeks["2026-10-12"].days[0] = Exercise[]`). It has client-generated IDs and versioned storage with a migration path. The next step (see roadmap) maps it to a Rails + PostgreSQL API without reshaping the client.
+- **Simple, sync-ready data model.** The whole log is a document keyed by the week's Monday (`weeks["2026-10-12"].days[0] = Exercise[]`). It has client-generated IDs and versioned storage with a migration path. New features extend the model with optional fields (`perSide`, `perHand`, `cluster` on an exercise; `clusters`, `restSec` on a set block), so older saved data and backups load unchanged. The next step (see roadmap) maps it to a Rails + PostgreSQL API without reshaping the client.
 - **Separation of concerns.** Pure domain logic lives in `src/model.ts`: copying weeks, finding the previous result, formatting. Date maths is in `src/dates.ts` and persistence in `src/storage.ts`, so the UI components stay thin.
 - **Production-grade static hosting.** nginx behind Cloudflare (Full-strict TLS with a per-host origin certificate). Per-path cache policy: immutable hashed bundles, revalidated `index.html` / manifest, and a service worker that is never cached.
 
@@ -66,7 +69,7 @@ The service worker requires HTTPS (or `localhost`).
 ```
 App.tsx               screen: week/day navigation, copy flows, backup
 src/model.ts          data types and domain logic
-src/ExerciseCard.tsx  exercise card with main and drop set rows
+src/ExerciseCard.tsx  exercise card: per-side / per-hand / cluster toggles, main and drop set rows
 src/dates.ts          ISO weeks, Monday-keyed week helpers
 src/storage.ts        useDb hook: load / persist / migrate
 public/               manifest, service worker, icons, HTML template
