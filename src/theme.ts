@@ -10,5 +10,6 @@ export const C = {
   accent: '#C6F432', // chalk-lime
   accentText: '#0E1013',
   drop: '#F2A541',
+  ramp: '#5AB8F0',
   danger: '#FF6B6B',
 };

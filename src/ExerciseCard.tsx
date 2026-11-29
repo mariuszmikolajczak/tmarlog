@@ -1,5 +1,19 @@
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { EffortType, Exercise, SetGroup, formatGroup, groupTotals, newSetGroup } from './model';
+import { ReactNode, useRef, useState } from 'react';
+import { Animated, PanResponder, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Exercise,
+  GroupKind,
+  KIND_CYCLE,
+  SetGroup,
+  changeKind,
+  formatGroup,
+  groupLabel,
+  groupTotals,
+  insertGroup,
+  moveGroup,
+  newGroup,
+  previousGroup,
+} from './model';
 import { C } from './theme';
 
 type Props = {
@@ -7,24 +21,83 @@ type Props = {
   previous?: Exercise;
   onChange: (e: Exercise) => void;
   onDelete: () => void;
+  /** Called while a set block is being dragged, so the parent can lock scrolling. */
+  onDragActive?: (active: boolean) => void;
 };
 
-export function ExerciseCard({ exercise: ex, previous, onChange, onDelete }: Props) {
+const KIND_COLOR: Record<GroupKind, string> = { ramp: C.ramp, work: C.accent, drop: C.drop };
+const GAP = 12; // must match s.card.gap — dragged rows shift by height + gap
+
+export function ExerciseCard({ exercise: ex, previous, onChange, onDelete, onDragActive }: Props) {
   const set = (patch: Partial<Exercise>) => onChange({ ...ex, ...patch });
+  const setGroups = (groups: SetGroup[]) => set({ groups });
 
-  const updateDrop = (i: number, g: SetGroup) =>
-    set({ drops: ex.drops.map((d, j) => (j === i ? g : d)) });
-
-  const addDrop = () => {
-    // Pre-fill a new drop with the previous block's sets/reps (weight left empty).
-    const base = ex.drops[ex.drops.length - 1] ?? ex.main;
-    set({
-      drops: [
-        ...ex.drops,
-        newSetGroup({ sets: base.sets, reps: base.reps, clusters: base.clusters, restSec: base.restSec }),
-      ],
-    });
+  // New blocks are working sets (type can be changed via the label), pre-filled from the last one.
+  const addGroup = () => {
+    const base = [...ex.groups].reverse().find((g) => g.kind === 'work');
+    const g = newGroup(
+      'work',
+      base && { sets: base.sets, reps: base.reps, clusters: base.clusters, restSec: base.restSec },
+    );
+    setGroups(insertGroup(ex.groups, g));
   };
+
+  // ---- drag to reorder ----
+  // Rows report their position; while dragging, the dragged row follows the finger and the rows
+  // it passes shift out of the way. The reorder is committed on release.
+  const layouts = useRef<Record<string, { y: number; h: number }>>({});
+  const dy = useRef(new Animated.Value(0)).current;
+  const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
+  const latest = useRef({ drag, ex, onChange, onDragActive });
+  latest.current = { drag, ex, onChange, onDragActive };
+
+  const targetIndex = (from: number, d: number) => {
+    const gs = latest.current.ex.groups;
+    const me = layouts.current[gs[from].id];
+    if (!me) return from;
+    const center = me.y + me.h / 2 + d;
+    return gs.filter((g, i) => {
+      const l = layouts.current[g.id];
+      return i !== from && l && l.y + l.h / 2 < center;
+    }).length;
+  };
+
+  const drag$ = {
+    start: (i: number) => {
+      dy.setValue(0);
+      latest.current.drag = { from: i, to: i };
+      setDrag({ from: i, to: i });
+      latest.current.onDragActive?.(true);
+    },
+    move: (d: number) => {
+      const cur = latest.current.drag;
+      if (!cur) return;
+      dy.setValue(d);
+      const to = targetIndex(cur.from, d);
+      if (to !== cur.to) {
+        latest.current.drag = { ...cur, to };
+        setDrag({ ...cur, to });
+      }
+    },
+    end: () => {
+      const { drag: cur, ex: e, onChange: commit, onDragActive: notify } = latest.current;
+      latest.current.drag = null;
+      setDrag(null);
+      dy.setValue(0);
+      notify?.(false);
+      if (cur && cur.to !== cur.from) commit({ ...e, groups: moveGroup(e.groups, cur.from, cur.to) });
+    },
+  };
+
+  const shiftFor = (i: number) => {
+    if (!drag || i === drag.from) return 0;
+    const h = (layouts.current[ex.groups[drag.from].id]?.h ?? 0) + GAP;
+    if (drag.from < i && i <= drag.to) return -h;
+    if (drag.to <= i && i < drag.from) return h;
+    return 0;
+  };
+
+  const canEdit = ex.groups.length > 1;
 
   return (
     <View style={s.card}>
@@ -36,7 +109,6 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete }: Pro
           placeholderTextColor={C.faint}
           style={s.name}
         />
-        <EffortToggle value={ex.effortType} onChange={(effortType) => set({ effortType })} />
         <Pressable onPress={onDelete} hitSlop={8} accessibilityLabel="Usuń ćwiczenie">
           <Text style={s.remove}>✕</Text>
         </Pressable>
@@ -48,47 +120,45 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete }: Pro
         <Chip label="cluster" on={!!ex.cluster} onPress={() => set({ cluster: !ex.cluster })} />
       </View>
 
-      <GroupRow
-        label="Seria główna"
-        color={C.accent}
-        group={ex.main}
-        exercise={ex}
-        previous={previous ? formatGroup(previous.main, previous) : undefined}
-        onChange={(main) => set({ main })}
-      />
+      {ex.groups.map((g, i) => {
+        const prev = previousGroup(previous, ex.groups, i);
+        const dragging = drag?.from === i;
+        return (
+          <Animated.View
+            key={g.id}
+            onLayout={(e) => {
+              const { y, height } = e.nativeEvent.layout;
+              layouts.current[g.id] = { y, h: height };
+            }}
+            style={[
+              dragging
+                ? { transform: [{ translateY: dy }], zIndex: 10, opacity: 0.9 }
+                : { transform: [{ translateY: shiftFor(i) }] },
+            ]}
+          >
+            <GroupRow
+              label={groupLabel(ex.groups, i)}
+              color={KIND_COLOR[g.kind]}
+              group={g}
+              exercise={ex}
+              previous={prev && previous ? formatGroup(prev, previous) : undefined}
+              lifted={dragging}
+              onChange={(next) => setGroups(ex.groups.map((x) => (x.id === g.id ? next : x)))}
+              onCycleKind={() => setGroups(changeKind(ex.groups, g.id, KIND_CYCLE[g.kind]))}
+              onRemove={canEdit ? () => setGroups(ex.groups.filter((x) => x.id !== g.id)) : undefined}
+              handle={
+                canEdit ? (
+                  <DragHandle onStart={() => drag$.start(i)} onMove={drag$.move} onEnd={drag$.end} />
+                ) : undefined
+              }
+            />
+          </Animated.View>
+        );
+      })}
 
-      {ex.drops.map((d, i) => (
-        <GroupRow
-          key={d.id}
-          label={`Drop ${i + 1}`}
-          color={C.drop}
-          group={d}
-          exercise={ex}
-          previous={previous?.drops[i] ? formatGroup(previous.drops[i], previous) : undefined}
-          onChange={(g) => updateDrop(i, g)}
-          onRemove={() => set({ drops: ex.drops.filter((_, j) => j !== i) })}
-        />
-      ))}
-
-      <Pressable onPress={addDrop} style={s.addDrop}>
-        <Text style={s.addDropText}>+ seria dropowa</Text>
+      <Pressable onPress={addGroup} hitSlop={6} style={s.add}>
+        <Text style={s.addText}>+ seria</Text>
       </Pressable>
-    </View>
-  );
-}
-
-function EffortToggle({ value, onChange }: { value: EffortType; onChange: (v: EffortType) => void }) {
-  return (
-    <View style={s.toggle}>
-      {(['RPE', 'RIR'] as const).map((t) => (
-        <Pressable
-          key={t}
-          onPress={() => onChange(t)}
-          style={[s.toggleItem, value === t && s.toggleItemOn]}
-        >
-          <Text style={[s.toggleText, value === t && s.toggleTextOn]}>{t}</Text>
-        </Pressable>
-      ))}
     </View>
   );
 }
@@ -106,24 +176,52 @@ function Chip({ label, on, onPress }: { label: string; on: boolean; onPress: () 
   );
 }
 
+/** Grip that starts a drag. Callbacks go through a ref because the responder is created once. */
+function DragHandle(props: { onStart: () => void; onMove: (dy: number) => void; onEnd: () => void }) {
+  const cb = useRef(props);
+  cb.current = props;
+  const pan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => cb.current.onStart(),
+      onPanResponderMove: (_, g) => cb.current.onMove(g.dy),
+      onPanResponderRelease: () => cb.current.onEnd(),
+      onPanResponderTerminate: () => cb.current.onEnd(),
+    }),
+  ).current;
+  return (
+    <View {...pan.panHandlers} style={s.handle} accessibilityLabel="Przeciągnij, aby zmienić kolejność">
+      <Text style={s.handleText}>≡</Text>
+    </View>
+  );
+}
+
 type RowProps = {
   label: string;
   color: string;
   group: SetGroup;
   exercise: Exercise;
   previous?: string;
+  lifted?: boolean;
+  handle?: ReactNode;
   onChange: (g: SetGroup) => void;
+  onCycleKind: () => void;
   onRemove?: () => void;
 };
 
-function GroupRow({ label, color, group, exercise: ex, previous, onChange, onRemove }: RowProps) {
+type Field = 'weight' | 'sets' | 'reps' | 'clusters' | 'restSec';
+
+function GroupRow(p: RowProps) {
+  const { group, exercise: ex } = p;
   const totals = groupTotals(group, ex);
-  const field = (key: keyof Omit<SetGroup, 'id'>, caption: string, decimal = false) => (
+  const field = (key: Field, caption: string, decimal = false) => (
     <View style={s.field}>
       <Text style={s.caption}>{caption}</Text>
       <TextInput
         value={group[key] ?? ''}
-        onChangeText={(v) => onChange({ ...group, [key]: v.replace(',', '.') })}
+        onChangeText={(v) => p.onChange({ ...group, [key]: v.replace(',', '.') })}
         keyboardType={decimal ? 'decimal-pad' : 'number-pad'}
         inputMode={decimal ? 'decimal' : 'numeric'}
         selectTextOnFocus
@@ -135,12 +233,19 @@ function GroupRow({ label, color, group, exercise: ex, previous, onChange, onRem
   );
 
   return (
-    <View style={[s.group, { borderLeftColor: color }]}>
+    <View style={[s.group, { borderLeftColor: p.color }, p.lifted && s.lifted]}>
       <View style={s.groupHeader}>
-        <Text style={[s.groupLabel, { color }]}>{label}</Text>
-        {previous ? <Text style={s.prev}>poprz.: {previous}</Text> : <View style={{ flex: 1 }} />}
-        {onRemove && (
-          <Pressable onPress={onRemove} hitSlop={8} accessibilityLabel="Usuń drop">
+        {p.handle}
+        <Pressable
+          onPress={p.onCycleKind}
+          hitSlop={8}
+          accessibilityLabel={`${p.label}: zmień typ serii`}
+        >
+          <Text style={[s.groupLabel, { color: p.color }]}>{p.label} ▾</Text>
+        </Pressable>
+        {p.previous ? <Text style={s.prev}>poprz.: {p.previous}</Text> : <View style={{ flex: 1 }} />}
+        {p.onRemove && (
+          <Pressable onPress={p.onRemove} hitSlop={8} accessibilityLabel="Usuń serię">
             <Text style={s.removeSmall}>✕</Text>
           </Pressable>
         )}
@@ -149,13 +254,11 @@ function GroupRow({ label, color, group, exercise: ex, previous, onChange, onRem
         {field('weight', ex.perHand ? 'kg/rękę' : 'kg', true)}
         {field('sets', 'serie')}
         {field('reps', ex.perSide ? 'powt./str.' : 'powt.')}
-        {field('effort', ex.effortType, true)}
       </View>
       {ex.cluster && (
         <View style={s.fields}>
           {field('clusters', 'mini-sety')}
           {field('restSec', 'przerwa s')}
-          <View style={s.field} />
           <View style={s.field} />
         </View>
       )}
@@ -171,7 +274,7 @@ const s = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 14,
     padding: 14,
-    gap: 12,
+    gap: GAP,
   },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   name: {
@@ -185,14 +288,27 @@ const s = StyleSheet.create({
   },
   remove: { color: C.muted, fontSize: 16, paddingHorizontal: 4 },
   removeSmall: { color: C.faint, fontSize: 13, paddingLeft: 8 },
-  toggle: { flexDirection: 'row', backgroundColor: C.input, borderRadius: 8, padding: 2 },
-  toggleItem: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
-  toggleItemOn: { backgroundColor: C.cardBorder },
-  toggleText: { color: C.faint, fontSize: 12, fontWeight: '700' },
-  toggleTextOn: { color: C.text },
-  group: { borderLeftWidth: 3, paddingLeft: 10, gap: 6 },
+  group: { borderLeftWidth: 3, paddingLeft: 10, gap: 6, backgroundColor: C.card },
+  lifted: {
+    backgroundColor: C.cardBorder,
+    borderRadius: 8,
+    shadowColor: '#000',
+    shadowOpacity: 0.5,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 8,
+  },
   groupHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   groupLabel: { fontSize: 12, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.6 },
+  handle: {
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+    marginLeft: -4,
+    cursor: 'grab',
+    touchAction: 'none', // web: don't let the browser scroll while dragging the grip
+    userSelect: 'none',
+  } as any,
+  handleText: { color: C.faint, fontSize: 18, lineHeight: 18 },
   prev: { flex: 1, color: C.muted, fontSize: 12, textAlign: 'right' },
   fields: { flexDirection: 'row', gap: 8 },
   field: { flex: 1, gap: 3 },
@@ -210,6 +326,7 @@ const s = StyleSheet.create({
     minWidth: 0,
     fontVariant: ['tabular-nums'],
   },
+  totals: { color: C.muted, fontSize: 12, fontVariant: ['tabular-nums'] },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: -4 },
   chip: {
     borderColor: C.inputBorder,
@@ -221,7 +338,6 @@ const s = StyleSheet.create({
   chipOn: { backgroundColor: C.cardBorder, borderColor: C.accent },
   chipText: { color: C.faint, fontSize: 12, fontWeight: '700' },
   chipTextOn: { color: C.text },
-  totals: { color: C.muted, fontSize: 12, fontVariant: ['tabular-nums'] },
-  addDrop: { alignSelf: 'flex-start', paddingVertical: 4 },
-  addDropText: { color: C.drop, fontSize: 14, fontWeight: '600' },
+  add: { alignSelf: 'flex-start', paddingVertical: 4 },
+  addText: { color: C.accent, fontSize: 14, fontWeight: '600' },
 });

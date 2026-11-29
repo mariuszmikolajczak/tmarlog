@@ -9,6 +9,7 @@ import {
   cloneExercise,
   dayExercises,
   findPrevious,
+  migrate,
   newExercise,
   previousWeekWithData,
   weekHasData,
@@ -33,6 +34,7 @@ export default function App() {
   const thisWeek = mondayKey(today);
   const [weekKey, setWeekKey] = useState(thisWeek);
   const [day, setDay] = useState(weekdayIndex(today));
+  const [dragging, setDragging] = useState(false); // a set block is being dragged: freeze scrolling
 
   if (!db) {
     return (
@@ -119,7 +121,7 @@ export default function App() {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" scrollEnabled={!dragging}>
         {exercises.length === 0 && (
           <View style={s.empty}>
             <Text style={s.emptyTitle}>Brak ćwiczeń w tym dniu</Text>
@@ -145,6 +147,7 @@ export default function App() {
             previous={findPrevious(db, weekKey, day, ex.name)}
             onChange={(next) => setDayList((list) => list.map((e) => (e.id === ex.id ? next : e)))}
             onDelete={() => removeExercise(ex)}
+            onDragActive={setDragging}
           />
         ))}
 
@@ -184,8 +187,7 @@ function Backup({ db, onImport }: { db: Db; onImport: (db: Db) => void }) {
       const file = input.files?.[0];
       if (!file) return;
       try {
-        const parsed = JSON.parse(await file.text()) as Db;
-        if (!parsed || typeof parsed.weeks !== 'object') throw new Error('bad file');
+        const parsed = migrate(JSON.parse(await file.text())); // accepts older backups too
         if (await confirm('Zaimportować?', 'Obecne dane zostaną zastąpione.')) onImport(parsed);
       } catch {
         window.alert('Nieprawidłowy plik kopii zapasowej.');
