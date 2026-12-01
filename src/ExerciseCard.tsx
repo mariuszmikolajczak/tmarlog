@@ -1,4 +1,4 @@
-import { ReactNode, useRef, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 import { Animated, PanResponder, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   Exercise,
@@ -46,10 +46,16 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete, onDra
   // Rows report their position; while dragging, the dragged row follows the finger and the rows
   // it passes shift out of the way. The reorder is committed on release.
   const layouts = useRef<Record<string, { y: number; h: number }>>({});
-  const dy = useRef(new Animated.Value(0)).current;
-  const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
-  const latest = useRef({ drag, ex, onChange, onDragActive });
-  latest.current = { drag, ex, onChange, onDragActive };
+  const [dy] = useState(() => new Animated.Value(0));
+  // `h` = dragged row height + gap, captured at drag start so render never reads the layouts ref.
+  type Drag = { from: number; to: number; h: number };
+  const [drag, setDrag] = useState<Drag | null>(null);
+  // Handlers run outside render and need the latest values, so they read them from refs.
+  const dragRef = useRef<Drag | null>(null);
+  const latest = useRef({ ex, onChange, onDragActive });
+  useEffect(() => {
+    latest.current = { ex, onChange, onDragActive };
+  });
 
   const targetIndex = (from: number, d: number) => {
     const gs = latest.current.ex.groups;
@@ -63,25 +69,30 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete, onDra
   };
 
   const drag$ = {
-    start: (i: number) => {
+    // By id, not index: a handle keeps its first-render callbacks while rows get reordered.
+    start: (id: string) => {
+      const i = latest.current.ex.groups.findIndex((x) => x.id === id);
+      if (i < 0) return;
       dy.setValue(0);
-      latest.current.drag = { from: i, to: i };
-      setDrag({ from: i, to: i });
+      const h = (layouts.current[id]?.h ?? 0) + GAP;
+      dragRef.current = { from: i, to: i, h };
+      setDrag(dragRef.current);
       latest.current.onDragActive?.(true);
     },
     move: (d: number) => {
-      const cur = latest.current.drag;
+      const cur = dragRef.current;
       if (!cur) return;
       dy.setValue(d);
       const to = targetIndex(cur.from, d);
       if (to !== cur.to) {
-        latest.current.drag = { ...cur, to };
-        setDrag({ ...cur, to });
+        dragRef.current = { ...cur, to };
+        setDrag(dragRef.current);
       }
     },
     end: () => {
-      const { drag: cur, ex: e, onChange: commit, onDragActive: notify } = latest.current;
-      latest.current.drag = null;
+      const cur = dragRef.current;
+      const { ex: e, onChange: commit, onDragActive: notify } = latest.current;
+      dragRef.current = null;
       setDrag(null);
       dy.setValue(0);
       notify?.(false);
@@ -91,7 +102,7 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete, onDra
 
   const shiftFor = (i: number) => {
     if (!drag || i === drag.from) return 0;
-    const h = (layouts.current[ex.groups[drag.from].id]?.h ?? 0) + GAP;
+    const { h } = drag;
     if (drag.from < i && i <= drag.to) return -h;
     if (drag.to <= i && i < drag.from) return h;
     return 0;
@@ -148,7 +159,7 @@ export function ExerciseCard({ exercise: ex, previous, onChange, onDelete, onDra
               onRemove={canEdit ? () => setGroups(ex.groups.filter((x) => x.id !== g.id)) : undefined}
               handle={
                 canEdit ? (
-                  <DragHandle onStart={() => drag$.start(i)} onMove={drag$.move} onEnd={drag$.end} />
+                  <DragHandle onStart={() => drag$.start(g.id)} onMove={drag$.move} onEnd={drag$.end} />
                 ) : undefined
               }
             />
@@ -176,21 +187,22 @@ function Chip({ label, on, onPress }: { label: string; on: boolean; onPress: () 
   );
 }
 
-/** Grip that starts a drag. Callbacks go through a ref because the responder is created once. */
-function DragHandle(props: { onStart: () => void; onMove: (dy: number) => void; onEnd: () => void }) {
-  const cb = useRef(props);
-  cb.current = props;
-  const pan = useRef(
+/**
+ * Grip that starts a drag. The responder is created once, so the callbacks from the first render
+ * are used for the whole lifetime: they must only rely on stable things (refs, setters, ids).
+ */
+function DragHandle({ onStart, onMove, onEnd }: { onStart: () => void; onMove: (dy: number) => void; onEnd: () => void }) {
+  const [pan] = useState(() =>
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: () => cb.current.onStart(),
-      onPanResponderMove: (_, g) => cb.current.onMove(g.dy),
-      onPanResponderRelease: () => cb.current.onEnd(),
-      onPanResponderTerminate: () => cb.current.onEnd(),
+      onPanResponderGrant: () => onStart(),
+      onPanResponderMove: (_, g) => onMove(g.dy),
+      onPanResponderRelease: () => onEnd(),
+      onPanResponderTerminate: () => onEnd(),
     }),
-  ).current;
+  );
   return (
     <View {...pan.panHandlers} style={s.handle} accessibilityLabel="Przeciągnij, aby zmienić kolejność">
       <Text style={s.handleText}>≡</Text>
