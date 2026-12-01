@@ -1,0 +1,5 @@
+# PocketBase data (SQLite DB, uploads, backups) — never commit
+pb_data/
+
+# built binary
+/tmarlog-server
