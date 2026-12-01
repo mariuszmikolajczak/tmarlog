@@ -1,13 +1,20 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Db, emptyDb, migrate } from './model';
+import { Db, Exercise, emptyDb, migrate } from './model';
+import { changedDates, setDays } from './syncLogic';
 
 const KEY = 'tmarlog/db/v1'; // storage key stays; the schema version lives inside the document
 const LEGACY_KEY = 'training-log/db/v1'; // pre-rename key, read once and migrated
 
-/** Loads the whole DB once, keeps it in state, persists every change (debounced). */
-export function useDb() {
+/**
+ * Loads the whole DB once, keeps it in state, persists every change (debounced).
+ * `onLocalChange` gets the dates (YYYY-MM-DD) of days the user changed, for sync;
+ * days written by sync itself (applyRemote) are not reported.
+ */
+export function useDb(onLocalChange?: (dates: string[]) => void) {
   const [db, setDb] = useState<Db | null>(null);
+  // Latest DB, ahead of `db` between an update and the next render. Updates build on it.
+  const dbRef = useRef<Db | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -26,26 +33,59 @@ export function useDb() {
         return emptyDb();
       }
     })()
-      .then(setDb)
-      .catch(() => setDb(emptyDb()));
+      .catch(() => emptyDb())
+      .then((loaded) => {
+        dbRef.current = loaded;
+        setDb(loaded);
+      });
   }, []);
 
-  const update = useCallback((fn: (db: Db) => Db) => {
-    setDb((cur) => {
-      if (!cur) return cur;
-      const next = fn(cur);
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => {
-        AsyncStorage.setItem(KEY, JSON.stringify(next)).catch(() => {});
-      }, 300);
-      return next;
-    });
-  }, []);
-
-  const replace = useCallback((next: Db) => {
+  /** Sets the new DB and saves it: after 300 ms (coalescing typing) or right away. */
+  const commit = useCallback((next: Db, now: boolean): Promise<void> => {
+    dbRef.current = next;
     setDb(next);
-    AsyncStorage.setItem(KEY, JSON.stringify(next)).catch(() => {});
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    const save = () => AsyncStorage.setItem(KEY, JSON.stringify(next)).catch(() => {});
+    if (now) return save();
+    timer.current = setTimeout(save, 300);
+    return Promise.resolve();
   }, []);
 
-  return { db, update, replace };
+  const change = useCallback(
+    (next: Db, now: boolean) => {
+      const cur = dbRef.current;
+      if (!cur || next === cur) return;
+      commit(next, now);
+      const dates = changedDates(cur, next);
+      if (dates.length) onLocalChange?.(dates);
+    },
+    [commit, onLocalChange],
+  );
+
+  const update = useCallback(
+    (fn: (db: Db) => Db) => {
+      if (dbRef.current) change(fn(dbRef.current), false);
+    },
+    [change],
+  );
+
+  const replace = useCallback((next: Db) => change(next, true), [change]);
+
+  /**
+   * Writes days pulled from the server. The in-memory DB changes synchronously; the returned
+   * promise resolves once it is saved, so sync can record the new revisions only after that.
+   */
+  const applyRemote = useCallback(
+    (days: { date: string; exercises: Exercise[] }[]): Promise<void> => {
+      const cur = dbRef.current;
+      if (!cur || days.length === 0) return Promise.resolve();
+      return commit(setDays(cur, days), true);
+    },
+    [commit],
+  );
+
+  const getDb = useCallback(() => dbRef.current, []);
+
+  return { db, update, replace, applyRemote, getDb };
 }

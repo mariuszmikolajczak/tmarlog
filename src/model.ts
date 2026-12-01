@@ -63,11 +63,30 @@ export const cloneExercise = (e: Exercise): Exercise => ({
 type V1Group = { weight?: string; sets?: string; reps?: string; clusters?: string; restSec?: string };
 type V1Exercise = Omit<Exercise, 'groups'> & { main?: V1Group; drops?: V1Group[] };
 
+/** Format version of one day's exercise list. Synced days carry it as `schema`; equals Db.version. */
+export const DAY_SCHEMA = 2;
+
 /**
- * Brings any stored/imported DB up to the current version.
+ * Brings one day's exercise list from format `schema` up to DAY_SCHEMA.
  * v1 → v2: `main` + `drops[]` become one ordered `groups[]` (work, then drops);
  * RPE/RIR (effort, effortType) is dropped — it lives in the coach's plan.
+ * Throws on a format this app does not know (newer, or not a list).
  */
+export const migrateExercises = (schema: number, data: unknown): Exercise[] => {
+  if (!Array.isArray(data)) throw new Error('bad day');
+  if (schema === DAY_SCHEMA) return data as Exercise[];
+  if (schema !== 1) throw new Error(`unknown day schema ${schema}`);
+  return (data as V1Exercise[]).map((e) => ({
+    id: e.id,
+    name: e.name ?? '',
+    ...(e.perSide && { perSide: true }),
+    ...(e.perHand && { perHand: true }),
+    ...(e.cluster && { cluster: true }),
+    groups: [newGroup('work', e.main), ...(e.drops ?? []).map((g) => newGroup('drop', g))],
+  }));
+};
+
+/** Brings any stored/imported DB up to the current version (see migrateExercises). */
 export const migrate = (raw: any): Db => {
   if (!raw || typeof raw.weeks !== 'object') throw new Error('bad db');
   if (raw.version === 2) return raw as Db;
@@ -75,14 +94,7 @@ export const migrate = (raw: any): Db => {
   for (const [key, week] of Object.entries<any>(raw.weeks)) {
     const days: Record<number, Exercise[]> = {};
     for (const [d, list] of Object.entries<V1Exercise[]>(week?.days ?? {})) {
-      days[Number(d)] = list.map((e) => ({
-        id: e.id,
-        name: e.name ?? '',
-        ...(e.perSide && { perSide: true }),
-        ...(e.perHand && { perHand: true }),
-        ...(e.cluster && { cluster: true }),
-        groups: [newGroup('work', e.main), ...(e.drops ?? []).map((g) => newGroup('drop', g))],
-      }));
+      days[Number(d)] = migrateExercises(1, list);
     }
     weeks[key] = { days };
   }
