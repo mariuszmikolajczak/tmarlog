@@ -19,6 +19,7 @@ import {
   weekHasData,
 } from './src/model';
 import { useDb } from './src/storage';
+import { markLocalChange, useSync } from './src/sync';
 import { C } from './src/theme';
 
 /** Cross-platform confirm (Alert.alert buttons don't work on web). */
@@ -33,7 +34,7 @@ function confirm(title: string, message: string): Promise<boolean> {
 }
 
 export default function App() {
-  const { db, update, replace } = useDb();
+  const { db, update, replace, applyRemote, getDb } = useDb(markLocalChange);
   const today = new Date();
   const thisWeek = mondayKey(today);
   const [weekKey, setWeekKey] = useState(thisWeek);
@@ -42,6 +43,8 @@ export default function App() {
   const [copyOpen, setCopyOpen] = useState(false); // "copy this day to…" sheet
   const [accountOpen, setAccountOpen] = useState(false);
   const auth = useAuth();
+  // Status shown in the header by COD-72; sync itself runs in the background.
+  useSync(getDb, applyRemote, db !== null && auth.ready, auth.user?.id ?? null);
 
   if (!db) {
     return (

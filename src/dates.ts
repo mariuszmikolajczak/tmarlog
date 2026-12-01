@@ -50,3 +50,16 @@ export const dayDate = (key: string, day: number) => {
   d.setDate(d.getDate() + day);
   return d.getDate();
 };
+
+/** Calendar date ('YYYY-MM-DD') of day `day` (0 = Monday) in week `week`. Synced days are keyed by it. */
+export const dateKey = (week: string, day: number) => {
+  const d = fromKey(week);
+  d.setDate(d.getDate() + day);
+  return toKey(d);
+};
+
+/** Inverse of dateKey: the week (Monday key) and weekday index of a calendar date. */
+export const fromDateKey = (date: string) => {
+  const d = fromKey(date);
+  return { week: mondayKey(d), day: weekdayIndex(d) };
+};

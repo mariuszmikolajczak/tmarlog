@@ -1,0 +1,174 @@
+// Unit tests for sync bookkeeping. Run: npm test.
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { dateKey, fromDateKey } from './dates.ts';
+import { emptyDb, migrateExercises } from './model.ts';
+import {
+  SchemaTooNewError,
+  applyPulled,
+  changedDates,
+  countPending,
+  emptySyncState,
+  forUser,
+  markDirty,
+  onPushConflict,
+  onPushed,
+  pendingDates,
+  retryDelay,
+  sameData,
+  setDays,
+} from './syncLogic.ts';
+
+const ex = (name) => ({ id: name, name, groups: [{ id: `${name}-g`, kind: 'work', weight: '50', sets: '3', reps: '5' }] });
+const dbWith = (days) => setDays(emptyDb(), Object.entries(days).map(([date, list]) => ({ date, exercises: list })));
+const none = () => [];
+
+describe('dateKey / fromDateKey', () => {
+  test('week + weekday ↔ calendar date, across month and year ends', () => {
+    assert.equal(dateKey('2026-11-23', 0), '2026-11-23');
+    assert.equal(dateKey('2026-11-30', 2), '2026-12-02');
+    assert.equal(dateKey('2026-12-28', 6), '2027-01-03');
+    assert.deepEqual(fromDateKey('2027-01-03'), { week: '2026-12-28', day: 6 });
+    assert.deepEqual(fromDateKey('2026-12-01'), { week: '2026-11-30', day: 1 });
+  });
+
+  test('stable over DST changes', () => {
+    // Europe switches clocks on 2026-03-29 and 2026-10-25 (Sundays).
+    assert.equal(dateKey('2026-03-23', 6), '2026-03-29');
+    assert.deepEqual(fromDateKey('2026-03-30'), { week: '2026-03-30', day: 0 });
+    assert.equal(dateKey('2026-10-19', 6), '2026-10-25');
+    assert.deepEqual(fromDateKey('2026-10-25'), { week: '2026-10-19', day: 6 });
+  });
+});
+
+describe('migrateExercises', () => {
+  test('v1 day converts, v2 passes, unknown or non-list throws', () => {
+    const [e] = migrateExercises(1, [{ id: 'a', name: 'Squat', main: { weight: '100', sets: '3', reps: '5' } }]);
+    assert.deepEqual(e.groups.map((g) => g.kind), ['work']);
+    const v2 = [ex('Bench')];
+    assert.equal(migrateExercises(2, v2), v2);
+    assert.throws(() => migrateExercises(3, []));
+    assert.throws(() => migrateExercises(2, {}));
+  });
+});
+
+describe('changedDates', () => {
+  test('only the days whose list reference changed', () => {
+    const prev = dbWith({ '2026-11-23': [ex('A')], '2026-11-25': [ex('B')] });
+    const edited = setDays(prev, [{ date: '2026-11-25', exercises: [ex('C')] }]);
+    assert.deepEqual(changedDates(prev, edited), ['2026-11-25']);
+    assert.deepEqual(changedDates(prev, prev), []);
+  });
+
+  test('new week, cleared day; an empty day appearing is not a change', () => {
+    const prev = dbWith({ '2026-11-23': [ex('A')] });
+    const next = setDays(prev, [
+      { date: '2026-11-23', exercises: [] },
+      { date: '2026-12-01', exercises: [ex('B')] },
+      { date: '2026-12-02', exercises: [] },
+    ]);
+    assert.deepEqual(changedDates(prev, next).sort(), ['2026-11-23', '2026-12-01']);
+  });
+});
+
+describe('push bookkeeping', () => {
+  test('dirty until the server accepts the version that was sent', () => {
+    let s = markDirty(emptySyncState('u1'), ['2026-11-23']);
+    const sent = s.days['2026-11-23'].editSeq;
+    s = onPushed(s, '2026-11-23', sent, 1);
+    assert.deepEqual(s.days['2026-11-23'], { rev: 1, dirty: false, editSeq: sent });
+  });
+
+  test('an edit during the upload keeps the day dirty, with the new baseRev', () => {
+    let s = markDirty(emptySyncState('u1'), ['2026-11-23']);
+    const sent = s.days['2026-11-23'].editSeq;
+    s = markDirty(s, ['2026-11-23']);
+    s = onPushed(s, '2026-11-23', sent, 4);
+    assert.equal(s.days['2026-11-23'].dirty, true);
+    assert.equal(s.days['2026-11-23'].rev, 4);
+    assert.deepEqual(pendingDates(s), ['2026-11-23']);
+  });
+
+  test('409 with the same content just adopts the server rev', () => {
+    let s = markDirty(emptySyncState('u1'), ['2026-11-23']);
+    const sent = s.days['2026-11-23'].editSeq;
+    const local = [ex('A')];
+    s = onPushConflict(s, '2026-11-23', sent, { date: '2026-11-23', rev: 7, schema: 2, data: JSON.parse(JSON.stringify(local)) }, local);
+    assert.deepEqual(s.days['2026-11-23'], { rev: 7, dirty: false, editSeq: sent });
+  });
+
+  test('409 with different content is a conflict: kept dirty, no longer pushed', () => {
+    let s = markDirty(emptySyncState('u1'), ['2026-11-23']);
+    const sent = s.days['2026-11-23'].editSeq;
+    s = onPushConflict(s, '2026-11-23', sent, { date: '2026-11-23', rev: 7, schema: 2, data: [ex('B')] }, [ex('A')]);
+    const m = s.days['2026-11-23'];
+    assert.equal(m.dirty, true);
+    assert.equal(m.rev, 0, 'baseRev stays until the user chooses');
+    assert.deepEqual(m.conflict, { rev: 7, data: [ex('B')] });
+    assert.deepEqual(pendingDates(s), []);
+    assert.equal(countPending(s), 1);
+  });
+
+  test('409 "day missing on the server" resets the rev so the next push creates it', () => {
+    let s = onPushed(markDirty(emptySyncState('u1'), ['2026-11-23']), '2026-11-23', 1, 5);
+    s = markDirty(s, ['2026-11-23']);
+    s = onPushConflict(s, '2026-11-23', 2, { date: '2026-11-23', rev: 0, schema: 0, data: [] }, [ex('A')]);
+    assert.equal(s.days['2026-11-23'].rev, 0);
+    assert.deepEqual(pendingDates(s), ['2026-11-23']);
+  });
+});
+
+describe('applyPulled', () => {
+  const server = (date, rev, data, schema = 2) => ({ date, rev, schema, data, updated: '' });
+
+  test('clean or unknown days take the server version; repeats are skipped', () => {
+    let s = onPushed(markDirty(emptySyncState('u1'), ['2026-11-23']), '2026-11-23', 1, 2);
+    const { state, writes } = applyPulled(
+      s,
+      [server('2026-11-23', 2, [ex('own push')]), server('2026-11-23', 3, [ex('A')]), server('2026-11-24', 1, [ex('B')])],
+      none,
+    );
+    assert.deepEqual(writes.map((w) => [w.date, w.exercises[0].name]), [['2026-11-23', 'A'], ['2026-11-24', 'B']]);
+    assert.equal(state.days['2026-11-23'].rev, 3);
+    assert.equal(state.days['2026-11-24'].rev, 1);
+  });
+
+  test('a newer server version of a locally edited day is a conflict, nothing overwritten', () => {
+    const s = markDirty(emptySyncState('u1'), ['2026-11-23']);
+    const { state, writes } = applyPulled(s, [server('2026-11-23', 1, [ex('B')])], () => [ex('A')]);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(state.days['2026-11-23'].conflict, { rev: 1, data: [ex('B')] });
+  });
+
+  test('old server formats are migrated; a newer format stops sync without changes', () => {
+    const { writes } = applyPulled(emptySyncState('u1'), [server('2026-11-23', 1, [{ id: 'a', name: 'Row', main: {} }], 1)], none);
+    assert.deepEqual(writes[0].exercises[0].groups.map((g) => g.kind), ['work']);
+    assert.throws(() => applyPulled(emptySyncState('u1'), [server('2026-11-23', 1, [], 3)], none), SchemaTooNewError);
+  });
+});
+
+describe('forUser', () => {
+  test('same account keeps state; another account starts over and queues every local day', () => {
+    const db = dbWith({ '2026-11-23': [ex('A')], '2026-11-24': [] });
+    const mine = onPushed(markDirty(emptySyncState('u1'), ['2026-11-23']), '2026-11-23', 1, 3);
+    assert.equal(forUser(mine, 'u1', db), mine);
+
+    const cleared = markDirty(emptySyncState(null), ['2026-11-25']); // emptied while logged out
+    const s = forUser(cleared, 'u2', db);
+    assert.equal(s.userId, 'u2');
+    assert.equal(s.cursor, '');
+    assert.deepEqual(pendingDates(s), ['2026-11-23', '2026-11-25']);
+    assert.ok(Object.values(s.days).every((m) => m.rev === 0));
+  });
+});
+
+test('sameData ignores key order and undefined fields', () => {
+  assert.ok(sameData({ a: 1, b: [1, { c: 2 }] }, { b: [1, { c: 2 }], a: 1 }));
+  assert.ok(sameData({ a: 1, x: undefined }, { a: 1 }));
+  assert.ok(!sameData([1, 2], [2, 1]));
+  assert.ok(!sameData({ a: '1' }, { a: 1 }));
+});
+
+test('retryDelay grows to a 5 minute cap', () => {
+  assert.deepEqual([1, 2, 3, 10].map(retryDelay), [5000, 10000, 20000, 300000]);
+});
