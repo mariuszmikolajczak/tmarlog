@@ -1,6 +1,8 @@
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccountSheet } from './src/AccountSheet';
+import { useAuth } from './src/api';
 import { CopyDaySheet } from './src/CopyDaySheet';
 import { ExerciseCard } from './src/ExerciseCard';
 import { DAYS, addWeeks, dayDate, isoWeek, mondayKey, weekRangeLabel, weekdayIndex } from './src/dates';
@@ -38,6 +40,8 @@ export default function App() {
   const [day, setDay] = useState(weekdayIndex(today));
   const [dragging, setDragging] = useState(false); // a set block is being dragged: freeze scrolling
   const [copyOpen, setCopyOpen] = useState(false); // "copy this day to…" sheet
+  const [accountOpen, setAccountOpen] = useState(false);
+  const auth = useAuth();
 
   if (!db) {
     return (
@@ -173,7 +177,17 @@ export default function App() {
         )}
 
         {Platform.OS === 'web' && <Backup db={db} onImport={replace} />}
+
+        {auth.ready && (
+          <Pressable onPress={() => setAccountOpen(true)} style={s.account}>
+            <Text style={s.link}>
+              {auth.user ? `Konto: ${auth.user.email}` : 'Zaloguj się, aby synchronizować'}
+            </Text>
+          </Pressable>
+        )}
       </ScrollView>
+
+      {accountOpen && <AccountSheet user={auth.user} onClose={() => setAccountOpen(false)} />}
 
       {copyOpen && (
         <CopyDaySheet
@@ -273,5 +287,6 @@ const s = StyleSheet.create({
   secondaryText: { color: C.muted, fontSize: 13, textDecorationLine: 'underline' },
   backup: { marginTop: 24, alignItems: 'center', gap: 6 },
   backupText: { color: C.faint, fontSize: 12 },
+  account: { alignSelf: 'center', paddingVertical: 8 },
   link: { color: C.muted, fontSize: 13, textDecorationLine: 'underline' },
 });
