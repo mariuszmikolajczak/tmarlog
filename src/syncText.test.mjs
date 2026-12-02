@@ -1,0 +1,37 @@
+// Unit tests for sync status texts. Run: npm test.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { clock, plural, syncDetail, syncLabel, waitingChanges } from './syncText.ts';
+
+const st = (fields) => ({ phase: 'idle', pending: 0, conflicts: 0, lastSync: null, ...fields });
+const at = new Date(2026, 11, 2, 9, 5).getTime();
+
+test('Polish plural forms', () => {
+  assert.deepEqual(
+    [1, 2, 4, 5, 12, 14, 22, 25, 102, 112].map((n) => plural(n, 'a', 'b', 'c')),
+    ['a', 'b', 'b', 'c', 'c', 'c', 'b', 'c', 'b', 'c'],
+  );
+  assert.equal(waitingChanges(1), '1 zmiana czeka');
+  assert.equal(waitingChanges(3), '3 zmiany czekają');
+  assert.equal(waitingChanges(5), '5 zmian czeka');
+});
+
+test('header label per state, most important first', () => {
+  assert.equal(clock(at), '09:05');
+  assert.deepEqual(syncLabel(st({ lastSync: at })), { text: '✓ zsynchronizowano 09:05', tone: 'ok' });
+  assert.deepEqual(syncLabel(st({ pending: 2, lastSync: at })), { text: '● 2 zmiany czekają', tone: 'pending' });
+  assert.equal(syncLabel(st({ phase: 'syncing', pending: 2 })).text, 'synchronizuję…');
+  assert.equal(syncLabel(st({ phase: 'offline' })).text, 'offline');
+  assert.equal(syncLabel(st({ phase: 'offline', pending: 3 })).text, 'offline · 3 zmiany czekają');
+  assert.deepEqual(syncLabel(st({ phase: 'syncing', pending: 1, conflicts: 1 })), { text: '⚠ konflikt', tone: 'warn' });
+  assert.equal(syncLabel(st({ conflicts: 2, pending: 2 })).text, '⚠ konflikty');
+  assert.equal(syncLabel(st({ phase: 'update-app', conflicts: 1 })).text, '⚠ zaktualizuj aplikację');
+  assert.equal(syncLabel(st({ phase: 'error' })).text, '⚠ błąd synchronizacji');
+  assert.equal(syncLabel(st({})).text, '');
+});
+
+test('account panel detail', () => {
+  assert.equal(syncDetail(st({ lastSync: at })), null);
+  assert.match(syncDetail(st({ phase: 'offline' })), /Brak połączenia/);
+  assert.match(syncDetail(st({ conflicts: 2, pending: 2 })), /^2 dni różnią się/);
+});
