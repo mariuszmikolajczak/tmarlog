@@ -19,7 +19,8 @@ import {
   weekHasData,
 } from './src/model';
 import { useDb } from './src/storage';
-import { markLocalChange, useSync } from './src/sync';
+import { markLocalChange, syncNow, useSync } from './src/sync';
+import { SyncButton } from './src/SyncButton';
 import { C } from './src/theme';
 
 /** Cross-platform confirm (Alert.alert buttons don't work on web). */
@@ -43,8 +44,7 @@ export default function App() {
   const [copyOpen, setCopyOpen] = useState(false); // "copy this day to…" sheet
   const [accountOpen, setAccountOpen] = useState(false);
   const auth = useAuth();
-  // Status shown in the header by COD-72; sync itself runs in the background.
-  useSync(getDb, applyRemote, db !== null && auth.ready, auth.user?.id ?? null);
+  const sync = useSync(getDb, applyRemote, db !== null && auth.ready, auth.user?.id ?? null);
 
   if (!db) {
     return (
@@ -98,6 +98,7 @@ export default function App() {
       <StatusBar style="light" />
 
       <View style={s.top}>
+        {auth.user && <SyncButton status={sync} onSync={syncNow} onOpenAccount={() => setAccountOpen(true)} />}
         {/* Week switcher — tap the title to jump back to the current week */}
         <View style={s.weekRow}>
           <Pressable onPress={() => setWeekKey(addWeeks(weekKey, -1))} style={s.arrow} accessibilityLabel="Poprzedni tydzień">
@@ -190,7 +191,7 @@ export default function App() {
         )}
       </ScrollView>
 
-      {accountOpen && <AccountSheet user={auth.user} onClose={() => setAccountOpen(false)} />}
+      {accountOpen && <AccountSheet user={auth.user} sync={sync} onClose={() => setAccountOpen(false)} />}
 
       {copyOpen && (
         <CopyDaySheet

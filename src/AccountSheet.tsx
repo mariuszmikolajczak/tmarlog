@@ -1,21 +1,24 @@
 import { useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { AuthUser, login, loginErrorMessage, logout } from './api';
+import { SyncStatus, syncNow } from './sync';
+import { clock, syncDetail, waitingChanges } from './syncText';
 import { C } from './theme';
 
 type Props = {
   user: AuthUser | null;
+  sync: SyncStatus;
   onClose: () => void;
 };
 
 /** Account panel: password login, or who is logged in + logout. Rendered only while open. */
-export function AccountSheet({ user, onClose }: Props) {
+export function AccountSheet({ user, sync, onClose }: Props) {
   return (
     <Modal transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={s.backdrop} onPress={onClose}>
         {/* Inner Pressable swallows taps so they don't close the sheet. */}
         <Pressable style={s.sheet} onPress={() => {}}>
-          {user ? <LoggedIn user={user} onClose={onClose} /> : <LoginForm onDone={onClose} onCancel={onClose} />}
+          {user ? <LoggedIn user={user} sync={sync} onClose={onClose} /> : <LoginForm onDone={onClose} onCancel={onClose} />}
         </Pressable>
       </Pressable>
     </Modal>
@@ -95,13 +98,37 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
   );
 }
 
-function LoggedIn({ user, onClose }: { user: AuthUser; onClose: () => void }) {
+function LoggedIn({ user, sync, onClose }: { user: AuthUser; sync: SyncStatus; onClose: () => void }) {
+  const busy = sync.phase === 'syncing';
+  const waiting = sync.pending - sync.conflicts;
+  const detail = syncDetail(sync);
   return (
     <>
       <Text style={s.title}>Konto</Text>
       <Text style={s.text}>
         Zalogowano jako <Text style={s.strong}>{user.email}</Text>
       </Text>
+
+      <View style={s.syncBox}>
+        <Text style={s.text}>
+          {sync.lastSync ? `Ostatnia synchronizacja: ${clock(sync.lastSync)}` : 'Jeszcze nie zsynchronizowano.'}
+          {waiting > 0 ? `\n${waitingChanges(waiting)} na wysłanie.` : ''}
+        </Text>
+        {detail && (
+          <Text style={[s.text, sync.phase === 'offline' ? null : s.warn]} accessibilityRole="alert">
+            {detail}
+          </Text>
+        )}
+        <Pressable
+          onPress={syncNow}
+          disabled={busy}
+          style={[s.btn, s.btnWide, busy && s.btnDisabled]}
+          accessibilityRole="button"
+          accessibilityState={{ busy }}
+        >
+          {busy ? <ActivityIndicator color={C.accentText} /> : <Text style={s.btnText}>Synchronizuj teraz</Text>}
+        </Pressable>
+      </View>
 
       <View style={s.actions}>
         <Pressable
@@ -113,8 +140,8 @@ function LoggedIn({ user, onClose }: { user: AuthUser; onClose: () => void }) {
         >
           <Text style={s.btnOutlineText}>Wyloguj</Text>
         </Pressable>
-        <Pressable onPress={onClose} style={s.btn}>
-          <Text style={s.btnText}>Zamknij</Text>
+        <Pressable onPress={onClose} style={s.btnGhost}>
+          <Text style={s.btnGhostText}>Zamknij</Text>
         </Pressable>
       </View>
     </>
@@ -164,6 +191,9 @@ const s = StyleSheet.create({
     alignItems: 'center',
   },
   btnDisabled: { opacity: 0.4 },
+  btnWide: { alignSelf: 'stretch' },
+  syncBox: { gap: 10, paddingTop: 12, borderTopWidth: 1, borderTopColor: C.cardBorder },
+  warn: { color: C.danger },
   btnText: { color: C.accentText, fontWeight: '800', fontSize: 15 },
   btnOutline: { borderColor: C.accent, borderWidth: 1.5, paddingHorizontal: 16, paddingVertical: 8.5, borderRadius: 10 },
   btnOutlineText: { color: C.accent, fontWeight: '700', fontSize: 15 },
