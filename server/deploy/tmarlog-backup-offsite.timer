@@ -1,0 +1,13 @@
+# Daily at 04:00, an hour after PocketBase's own backup (03:00).
+# Install: /etc/systemd/system/tmarlog-backup-offsite.timer; systemctl enable --now tmarlog-backup-offsite.timer
+[Unit]
+Description=tmarlog: daily off-site backup copy
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=10m
+# Runs after boot if the server was off at 04:00.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

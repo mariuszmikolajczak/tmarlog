@@ -46,6 +46,14 @@ export async function login(email: string, password: string): Promise<AuthUser> 
   return currentUser()!;
 }
 
+/**
+ * Emails a link to set a new password (public/reset-password.html). The server answers the same
+ * whether or not the account exists, so this does not reveal who has one.
+ */
+export async function requestPasswordReset(email: string) {
+  await pb.collection('users').requestPasswordReset(email.trim());
+}
+
 export function logout() {
   pb.authStore.clear();
 }
@@ -96,4 +104,15 @@ export function loginErrorMessage(e: unknown): string {
     if (e.status === 429) return 'Zbyt wiele prób. Odczekaj chwilę i spróbuj ponownie.';
   }
   return 'Nie udało się zalogować. Spróbuj ponownie.';
+}
+
+/** User-facing (Polish) message for a failed password reset request. */
+export function resetErrorMessage(e: unknown): string {
+  if (!API_URL) return 'Brak adresu serwera (EXPO_PUBLIC_API_URL).';
+  if (e instanceof ClientResponseError) {
+    if (e.status === 0) return 'Brak połączenia z serwerem. Spróbuj ponownie, gdy będziesz online.';
+    if (e.status === 400) return 'Podaj poprawny adres e-mail.';
+    if (e.status === 429) return 'Zbyt wiele prób. Odczekaj chwilę i spróbuj ponownie.';
+  }
+  return 'Nie udało się wysłać linku. Spróbuj ponownie.';
 }

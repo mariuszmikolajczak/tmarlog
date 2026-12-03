@@ -29,8 +29,9 @@ import {
 
 /**
  * Automatic sync with the server: local edits go up, other devices' edits come down.
- * Runs on start / login, when the app returns to the foreground, 3 s after an edit, and
- * retries with a growing delay while offline. Push first, then pull.
+ * Runs on start / login, when the app returns to the foreground (at most every 30 s), 3 s after an
+ * edit, when the network comes back, and retries with a growing delay while offline. Push first,
+ * then pull.
  *
  * One engine per app (module state), like the `pb` client; useSync connects it to the DB.
  */
@@ -41,6 +42,8 @@ export const PRE_SYNC_BACKUP_KEY = 'tmarlog/db/pre-sync-backup';
 /** Versions the user did not choose when resolving conflicts (newest first, capped). */
 export const CONFLICT_COPIES_KEY = 'tmarlog/conflict-copies/v1';
 const EDIT_DELAY = 3000;
+/** Returning to the app syncs only if the last sync is older than this (on web: every tab switch). */
+const FOREGROUND_SYNC_GAP = 30_000;
 
 export type SyncPhase =
   | 'off' // not logged in
@@ -355,7 +358,7 @@ export function useSync(getDb: Host['getDb'], applyRemote: Host['applyRemote'], 
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active' && userId) syncNow();
+      if (s === 'active' && userId && (lastSync === null || Date.now() - lastSync >= FOREGROUND_SYNC_GAP)) syncNow();
     });
     const online = () => userId && syncNow();
     if (Platform.OS === 'web' && typeof window !== 'undefined') window.addEventListener('online', online);

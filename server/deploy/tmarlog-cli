@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs a tmarlog-server command (superuser, migrate, ...) on the server's data, as the service
+# user and with the service's encryption key. Install: /usr/local/bin/tmarlog-cli
+#
+#   sudo tmarlog-cli superuser create admin@example.com "$PB_PASS"
+#   sudo tmarlog-cli migrate history-sync
+set -eu
+set -a
+# shellcheck source=/dev/null
+. /etc/tmarlog/env
+set +a
+exec runuser -u tmarlog -- /opt/tmarlog/tmarlog-server \
+  --dir=/var/lib/tmarlog/pb_data --encryptionEnv=PB_ENCRYPTION_KEY "$@"

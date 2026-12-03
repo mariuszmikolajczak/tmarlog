@@ -1,0 +1,37 @@
+# tmarlog backend (PocketBase). Install: /etc/systemd/system/tmarlog.service
+# Listens on 127.0.0.1 only: nginx exposes /api/; the dashboard (/_/) is reached through an SSH tunnel.
+# Data: /var/lib/tmarlog/pb_data (StateDirectory). Logs: journalctl -u tmarlog
+[Unit]
+Description=tmarlog backend (PocketBase)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tmarlog
+Group=tmarlog
+# PB_ENCRYPTION_KEY (32 characters) encrypts the stored settings, e.g. the SMTP password.
+EnvironmentFile=/etc/tmarlog/env
+ExecStart=/opt/tmarlog/tmarlog-server serve --http=127.0.0.1:8090 --dir=/var/lib/tmarlog/pb_data --encryptionEnv=PB_ENCRYPTION_KEY
+Restart=always
+RestartSec=5s
+LimitNOFILE=4096
+
+StateDirectory=tmarlog
+StateDirectoryMode=0750
+UMask=0027
+
+# Hardening: read-only system, writable data directory only.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

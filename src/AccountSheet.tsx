@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { AuthUser, login, loginErrorMessage } from './api';
+import { AuthUser, login, loginErrorMessage, requestPasswordReset, resetErrorMessage } from './api';
 import { SyncStatus, syncBeforeLogout, syncNow } from './sync';
 import { clock, syncDetail, unsentWarning, waitingChanges } from './syncText';
 import { C } from './theme';
@@ -36,12 +36,14 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const canSubmit = email.trim() !== '' && password !== '' && !busy;
 
   const submit = async () => {
     if (!canSubmit) return;
     setBusy(true);
     setError(null);
+    setInfo(null);
     try {
       await login(email, password);
       onDone();
@@ -49,6 +51,25 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
       setError(loginErrorMessage(e));
       setBusy(false);
     }
+  };
+
+  // Emails a link to public/reset-password.html; the server does not say whether the account exists.
+  const forgot = async () => {
+    if (busy) return;
+    setError(null);
+    setInfo(null);
+    if (email.trim() === '') {
+      setError('Wpisz swój e-mail, a potem dotknij „Nie pamiętasz hasła?”.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await requestPasswordReset(email);
+      setInfo(`Jeśli konto ${email.trim()} istnieje, wysłaliśmy na ten adres link do ustawienia nowego hasła. Link działa 30 minut.`);
+    } catch (e) {
+      setError(resetErrorMessage(e));
+    }
+    setBusy(false);
   };
 
   return (
@@ -89,6 +110,7 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
           {error}
         </Text>
       )}
+      {info && <Text style={s.text}>{info}</Text>}
 
       <View style={s.actions}>
         <Pressable onPress={onCancel} style={s.btnGhost}>
@@ -99,7 +121,12 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
         </Pressable>
       </View>
 
-      <Text style={s.hint}>Konto zakłada administrator.</Text>
+      <View style={s.footer}>
+        <Pressable onPress={forgot} disabled={busy} hitSlop={8} accessibilityRole="button">
+          <Text style={s.link}>Nie pamiętasz hasła?</Text>
+        </Pressable>
+        <Text style={s.hint}>Konto zakłada administrator.</Text>
+      </View>
     </>
   );
 }
@@ -262,4 +289,6 @@ const s = StyleSheet.create({
   btnOutlineText: { color: C.accent, fontWeight: '700', fontSize: 15 },
   btnGhost: { paddingHorizontal: 12, paddingVertical: 10 },
   btnGhostText: { color: C.muted, fontWeight: '700', fontSize: 15 },
+  footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  link: { color: C.muted, fontSize: 13, fontWeight: '700', textDecorationLine: 'underline' },
 });
