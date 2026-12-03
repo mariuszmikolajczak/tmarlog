@@ -1,0 +1,19 @@
+# Off-site copy of the daily backups. Install: /etc/systemd/system/tmarlog-backup-offsite.service
+# Started by tmarlog-backup-offsite.timer; run by hand: systemctl start tmarlog-backup-offsite
+[Unit]
+Description=tmarlog: copy backups off the server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=tmarlog
+Group=tmarlog
+EnvironmentFile=/etc/tmarlog/env
+ExecStart=/opt/tmarlog/tmarlog-backup-offsite.sh
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/var/lib/tmarlog
+ReadWritePaths=-/var/lib/tmarlog/.ssh

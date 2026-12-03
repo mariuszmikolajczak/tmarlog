@@ -60,6 +60,10 @@ self.addEventListener('fetch', (e) => {
   if (url.pathname.startsWith('/api/')) return; // never cache API responses
   if (isDevBundle(url.pathname)) return; // dev server: always straight from Metro
 
+  // Standalone pages (e.g. /reset-password.html): straight from the network. Caching them as
+  // the app shell would replace the offline app with that page.
+  if (req.mode === 'navigate' && url.pathname.endsWith('.html') && url.pathname !== '/index.html') return;
+
   if (req.mode === 'navigate') {
     e.respondWith(
       fetch(req)

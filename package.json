@@ -26,6 +26,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "build:web": "EXPO_NO_DOTENV=1 expo export -p web --clear",
     "lint": "expo lint --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"src/**/*.test.mjs\""
