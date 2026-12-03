@@ -63,3 +63,9 @@ export const fromDateKey = (date: string) => {
   const d = fromKey(date);
   return { week: mondayKey(d), day: weekdayIndex(d) };
 };
+
+/** "Wt 1 gru 2026" for a calendar date. */
+export const dateLabel = (date: string) => {
+  const d = fromKey(date);
+  return `${DAYS[weekdayIndex(d)]} ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+};

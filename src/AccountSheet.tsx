@@ -9,16 +9,18 @@ type Props = {
   user: AuthUser | null;
   sync: SyncStatus;
   onClose: () => void;
+  /** Opens the conflict list (the account panel closes first). */
+  onResolveConflicts: () => void;
 };
 
 /** Account panel: password login, or who is logged in + logout. Rendered only while open. */
-export function AccountSheet({ user, sync, onClose }: Props) {
+export function AccountSheet({ user, sync, onClose, onResolveConflicts }: Props) {
   return (
     <Modal transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={s.backdrop} onPress={onClose}>
         {/* Inner Pressable swallows taps so they don't close the sheet. */}
         <Pressable style={s.sheet} onPress={() => {}}>
-          {user ? <LoggedIn user={user} sync={sync} onClose={onClose} /> : <LoginForm onDone={onClose} onCancel={onClose} />}
+          {user ? <LoggedIn user={user} sync={sync} onClose={onClose} onResolveConflicts={onResolveConflicts} /> : <LoginForm onDone={onClose} onCancel={onClose} />}
         </Pressable>
       </Pressable>
     </Modal>
@@ -98,7 +100,17 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
   );
 }
 
-function LoggedIn({ user, sync, onClose }: { user: AuthUser; sync: SyncStatus; onClose: () => void }) {
+function LoggedIn({
+  user,
+  sync,
+  onClose,
+  onResolveConflicts,
+}: {
+  user: AuthUser;
+  sync: SyncStatus;
+  onClose: () => void;
+  onResolveConflicts: () => void;
+}) {
   const busy = sync.phase === 'syncing';
   const waiting = sync.pending - sync.conflicts;
   const detail = syncDetail(sync);
@@ -118,6 +130,11 @@ function LoggedIn({ user, sync, onClose }: { user: AuthUser; sync: SyncStatus; o
           <Text style={[s.text, sync.phase === 'offline' ? null : s.warn]} accessibilityRole="alert">
             {detail}
           </Text>
+        )}
+        {sync.conflicts > 0 && (
+          <Pressable onPress={onResolveConflicts} style={[s.btnOutline, s.btnWide, s.center]} accessibilityRole="button">
+            <Text style={s.btnOutlineText}>Wybierz wersje ({sync.conflicts})</Text>
+          </Pressable>
         )}
         <Pressable
           onPress={syncNow}
@@ -192,6 +209,7 @@ const s = StyleSheet.create({
   },
   btnDisabled: { opacity: 0.4 },
   btnWide: { alignSelf: 'stretch' },
+  center: { alignItems: 'center' },
   syncBox: { gap: 10, paddingTop: 12, borderTopWidth: 1, borderTopColor: C.cardBorder },
   warn: { color: C.danger },
   btnText: { color: C.accentText, fontWeight: '800', fontSize: 15 },

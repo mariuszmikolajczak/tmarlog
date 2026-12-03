@@ -4,8 +4,11 @@ import { describe, test } from 'node:test';
 import { dateKey, fromDateKey } from './dates.ts';
 import { emptyDb, migrateExercises } from './model.ts';
 import {
+  MAX_DISCARDED_COPIES,
   SchemaTooNewError,
+  addDiscarded,
   applyPulled,
+  conflictDays,
   changedDates,
   countPending,
   emptySyncState,
@@ -14,6 +17,7 @@ import {
   onPushConflict,
   onPushed,
   pendingDates,
+  resolveConflict,
   retryDelay,
   sameData,
   setDays,
@@ -208,4 +212,41 @@ test('sameData ignores key order and undefined fields', () => {
 
 test('retryDelay grows to a 5 minute cap', () => {
   assert.deepEqual([1, 2, 3, 10].map(retryDelay), [5000, 10000, 20000, 300000]);
+});
+
+describe('conflict resolution', () => {
+  const inConflict = () => {
+    const s = markDirty(emptySyncState('u1'), ['2026-11-23']);
+    return onPushConflict(s, '2026-11-23', 1, { date: '2026-11-23', rev: 6, schema: 2, data: [ex('Theirs')] }, [ex('Mine')]);
+  };
+
+  test('conflictDays lists both versions', () => {
+    assert.deepEqual(conflictDays(inConflict(), () => [ex('Mine')]), [
+      { date: '2026-11-23', rev: 6, mine: [ex('Mine')], server: [ex('Theirs')] },
+    ]);
+  });
+
+  test('"mine" uploads the local day over the server version (baseRev = server rev)', () => {
+    const s = resolveConflict(inConflict(), '2026-11-23', 'mine');
+    assert.deepEqual(s.days['2026-11-23'], { rev: 6, dirty: true, editSeq: 1 });
+    assert.deepEqual(pendingDates(s), ['2026-11-23']);
+  });
+
+  test('"server" makes the day clean at the server rev', () => {
+    const s = resolveConflict(inConflict(), '2026-11-23', 'server');
+    assert.deepEqual(s.days['2026-11-23'], { rev: 6, dirty: false, editSeq: 1 });
+    assert.equal(countPending(s), 0);
+  });
+
+  test('no conflict: unchanged', () => {
+    const s = emptySyncState('u1');
+    assert.equal(resolveConflict(s, '2026-11-23', 'mine'), s);
+  });
+
+  test('discarded copies: newest first, capped', () => {
+    let list = [];
+    for (let i = 0; i < MAX_DISCARDED_COPIES + 5; i++) list = addDiscarded(list, { date: `d${i}`, at: i, kept: 'mine', discarded: [] });
+    assert.equal(list.length, MAX_DISCARDED_COPIES);
+    assert.equal(list[0].date, `d${MAX_DISCARDED_COPIES + 4}`);
+  });
 });

@@ -5,10 +5,14 @@ import { AppState, Platform } from 'react-native';
 import { pb } from './api';
 import { DAY_SCHEMA, Db, Exercise } from './model';
 import {
+  ConflictChoice,
+  DiscardedCopy,
   SchemaTooNewError,
   ServerDay,
   SyncState,
+  addDiscarded,
   applyPulled,
+  conflictDays,
   countConflicts,
   countPending,
   dayData,
@@ -19,6 +23,7 @@ import {
   onPushConflict,
   onPushed,
   pendingDates,
+  resolveConflict,
   retryDelay,
 } from './syncLogic';
 
@@ -33,6 +38,8 @@ import {
 const SYNC_KEY = 'tmarlog/sync/v1';
 /** Copy of the local DB taken right before it is merged into an account (importable as JSON). */
 export const PRE_SYNC_BACKUP_KEY = 'tmarlog/db/pre-sync-backup';
+/** Versions the user did not choose when resolving conflicts (newest first, capped). */
+export const CONFLICT_COPIES_KEY = 'tmarlog/conflict-copies/v1';
 const EDIT_DELAY = 3000;
 
 export type SyncPhase =
@@ -159,6 +166,43 @@ function setUser(id: string | null) {
     timer = null;
     setPhase('off');
   }
+}
+
+/** Days in conflict, with this device's version (from `db`) and the server's. */
+export const getConflicts = (db: Db) => conflictDays(state, (date) => dayData(db, date));
+
+/**
+ * Settles a conflict with the user's choice. The other version is saved to CONFLICT_COPIES_KEY
+ * first; if that fails, nothing changes (throws). Returns false, also changing nothing, when the
+ * day moved on while saving (newer server version, or a local edit): the list shows it again.
+ */
+export async function chooseVersion(date: string, choice: ConflictChoice): Promise<boolean> {
+  const h = host;
+  const conflict = state.days[date]?.conflict;
+  const db = h?.getDb();
+  if (!h || !db || !conflict) return false;
+  const local = dayData(db, date);
+
+  let copies: DiscardedCopy[] = [];
+  try {
+    const saved = JSON.parse((await AsyncStorage.getItem(CONFLICT_COPIES_KEY)) ?? '[]');
+    if (Array.isArray(saved)) copies = saved;
+  } catch {
+    // unreadable list: start a new one
+  }
+  const discarded = choice === 'mine' ? conflict.data : local;
+  await AsyncStorage.setItem(
+    CONFLICT_COPIES_KEY,
+    JSON.stringify(addDiscarded(copies, { date, at: Date.now(), kept: choice, discarded })),
+  );
+
+  const now = h.getDb();
+  if (host !== h || !now || state.days[date]?.conflict?.rev !== conflict.rev || dayData(now, date) !== local) return false;
+  // DB and sync state change in the same tick (see pull).
+  if (choice === 'server') dbSaved = h.applyRemote([{ date, exercises: conflict.data }]);
+  setState(resolveConflict(state, date, choice));
+  if (userId) syncNow();
+  return true;
 }
 
 /** The account changed (logout / other login) while a request was in flight: drop its result. */
