@@ -86,18 +86,22 @@ export const markDirty = (s: SyncState, dates: string[]): SyncState => {
   return out;
 };
 
+/** True when logging `userId` in merges this device's data into that account (see forUser). */
+export const needsMerge = (s: SyncState, userId: string) => s.userId !== userId;
+
 /**
  * State for the account now logged in. Same account: unchanged. Different (or first) account:
- * revisions and cursor start over, and every local day is queued for upload, so nothing on the
- * device is lost; days the server already has come back as 409 and are compared there.
+ * merge. Revisions and cursor start over and every non-empty local day is queued for upload:
+ * - only on the device → created on the server,
+ * - same on both → the 409 reply matches, nothing changes,
+ * - different → conflict, both versions kept until the user chooses,
+ * - only on the server → arrives with the pull.
+ * Empty local days are not uploaded: logging in never clears a day on the server.
  */
 export const forUser = (s: SyncState, userId: string, db: Db): SyncState => {
-  if (s.userId === userId) return s;
-  const dates = new Set([
-    ...dbDates(db).filter((date) => dayData(db, date).length > 0),
-    ...Object.keys(s.days).filter((date) => s.days[date].dirty),
-  ]);
-  return markDirty(emptySyncState(userId), [...dates]);
+  if (!needsMerge(s, userId)) return s;
+  const dates = dbDates(db).filter((date) => dayData(db, date).length > 0);
+  return markDirty(emptySyncState(userId), dates);
 };
 
 /** Days to upload, oldest first. Days in conflict wait for the user's choice. */

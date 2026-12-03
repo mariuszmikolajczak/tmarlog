@@ -157,8 +157,45 @@ describe('forUser', () => {
     const s = forUser(cleared, 'u2', db);
     assert.equal(s.userId, 'u2');
     assert.equal(s.cursor, '');
-    assert.deepEqual(pendingDates(s), ['2026-11-23', '2026-11-25']);
+    assert.deepEqual(pendingDates(s), ['2026-11-23'], 'empty days never go up: login clears nothing on the server');
     assert.ok(Object.values(s.days).every((m) => m.rev === 0));
+  });
+
+  test('login merge: device-only up, server-only down, same = no-op, different = conflict', () => {
+    const local = dbWith({
+      '2026-11-02': [ex('Device only')],
+      '2026-11-09': [ex('Same')],
+      '2026-11-16': [ex('Mine')],
+      '2026-11-17': [], // emptied day: not a reason to touch the server
+    });
+    const server = {
+      '2026-11-09': { date: '2026-11-09', rev: 2, schema: 2, data: [ex('Same')] },
+      '2026-11-16': { date: '2026-11-16', rev: 5, schema: 2, data: [ex('Theirs')] },
+      '2026-11-17': { date: '2026-11-17', rev: 1, schema: 2, data: [ex('Kept')] },
+      '2026-11-23': { date: '2026-11-23', rev: 1, schema: 2, data: [ex('Server only')] },
+    };
+    const dayOf = (date) => {
+      const { week, day } = fromDateKey(date);
+      return local.weeks[week]?.days[day] ?? [];
+    };
+
+    let s = forUser(emptySyncState(null), 'u1', local);
+    const pushed = [];
+    for (const date of pendingDates(s)) {
+      const seq = s.days[date].editSeq;
+      if (server[date]) s = onPushConflict(s, date, seq, server[date], dayOf(date));
+      else {
+        pushed.push(date);
+        s = onPushed(s, date, seq, 1);
+      }
+    }
+    const { state, writes } = applyPulled(s, [...Object.values(server), { date: '2026-11-02', rev: 1, schema: 2, data: [ex('Device only')] }], dayOf);
+
+    assert.deepEqual(pushed, ['2026-11-02']);
+    assert.deepEqual(writes.map((w) => [w.date, w.exercises[0].name]), [['2026-11-17', 'Kept'], ['2026-11-23', 'Server only']]);
+    assert.deepEqual(state.days['2026-11-09'], { rev: 2, dirty: false, editSeq: 1 });
+    assert.deepEqual(state.days['2026-11-16'].conflict, { rev: 5, data: [ex('Theirs')] });
+    assert.deepEqual(Object.keys(state.days).filter((d) => state.days[d].dirty), ['2026-11-16']);
   });
 });
 
