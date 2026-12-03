@@ -141,11 +141,13 @@ export function markLocalChange(dates: string[]) {
   if (userId) schedule(EDIT_DELAY);
 }
 
+let currentRun: Promise<void> = Promise.resolve();
+
 function schedule(delay: number) {
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
     timer = null;
-    run();
+    currentRun = run();
   }, delay);
 }
 
@@ -166,6 +168,37 @@ function setUser(id: string | null) {
     timer = null;
     setPhase('off');
   }
+}
+
+const LOGOUT_SYNC_TIMEOUT = 10_000;
+const within = (p: Promise<void>, ms: number) =>
+  Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
+
+/**
+ * Last upload before logout: waits for a sync in progress, then syncs once more (at most ~10 s
+ * each). Returns how many days still have changes that are not on the server (conflicts too).
+ */
+export async function syncBeforeLogout(): Promise<number> {
+  if (timer) clearTimeout(timer);
+  timer = null;
+  attempt = 0;
+  await within(currentRun, LOGOUT_SYNC_TIMEOUT);
+  if (userId) await within((currentRun = run()), LOGOUT_SYNC_TIMEOUT);
+  return countPending(state);
+}
+
+/**
+ * Logout: stops sync (a request still in flight is ignored when it returns) and forgets its
+ * state. Resolves once no write of the old state can land any more; the caller then removes
+ * the stored keys (storage's clearAll).
+ */
+export async function stopAndForgetSync() {
+  setUser(null);
+  state = emptySyncState();
+  queuedDates = [];
+  lastSync = null;
+  emit();
+  await saving;
 }
 
 /** Days in conflict, with this device's version (from `db`) and the server's. */

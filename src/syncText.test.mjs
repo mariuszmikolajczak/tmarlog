@@ -1,7 +1,7 @@
 // Unit tests for sync status texts. Run: npm test.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clock, plural, syncDetail, syncLabel, waitingChanges } from './syncText.ts';
+import { clock, plural, syncDetail, syncLabel, unsentWarning, waitingChanges } from './syncText.ts';
 
 const st = (fields) => ({ phase: 'idle', pending: 0, conflicts: 0, lastSync: null, ...fields });
 const at = new Date(2026, 11, 2, 9, 5).getTime();
@@ -34,4 +34,10 @@ test('account panel detail', () => {
   assert.equal(syncDetail(st({ lastSync: at })), null);
   assert.match(syncDetail(st({ phase: 'offline' })), /Brak połączenia/);
   assert.match(syncDetail(st({ conflicts: 2, pending: 2 })), /^2 dni różnią się/);
+});
+
+test('logout warning', () => {
+  assert.equal(unsentWarning(1), '1 zmieniony dzień nie został wysłany. Wylogowanie go usunie.');
+  assert.equal(unsentWarning(2), '2 zmienione dni nie zostały wysłane. Wylogowanie je usunie.');
+  assert.equal(unsentWarning(5), '5 zmienionych dni nie zostało wysłanych. Wylogowanie je usunie.');
 });
