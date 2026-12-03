@@ -2,7 +2,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AccountSheet } from './src/AccountSheet';
-import { useAuth } from './src/api';
+import { logout, useAuth } from './src/api';
 import { ConflictSheet } from './src/ConflictSheet';
 import { CopyDaySheet } from './src/CopyDaySheet';
 import { ExerciseCard } from './src/ExerciseCard';
@@ -20,7 +20,7 @@ import {
   weekHasData,
 } from './src/model';
 import { useDb } from './src/storage';
-import { markLocalChange, syncNow, useSync } from './src/sync';
+import { markLocalChange, stopAndForgetSync, syncNow, useSync } from './src/sync';
 import { SyncButton } from './src/SyncButton';
 import { C } from './src/theme';
 
@@ -36,7 +36,7 @@ function confirm(title: string, message: string): Promise<boolean> {
 }
 
 export default function App() {
-  const { db, update, replace, applyRemote, getDb } = useDb(markLocalChange);
+  const { db, update, replace, applyRemote, getDb, clearAll } = useDb(markLocalChange);
   const today = new Date();
   const thisWeek = mondayKey(today);
   const [weekKey, setWeekKey] = useState(thisWeek);
@@ -207,6 +207,12 @@ export default function App() {
           user={auth.user}
           sync={sync}
           onClose={() => setAccountOpen(false)}
+          onLogout={async () => {
+            // Order matters: sync must not write its state back after the keys are gone.
+            await stopAndForgetSync();
+            logout();
+            await clearAll();
+          }}
           onResolveConflicts={() => {
             setAccountOpen(false);
             setConflictsOpen(true);

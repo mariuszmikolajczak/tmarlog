@@ -6,6 +6,9 @@ import { changedDates, setDays } from './syncLogic';
 const KEY = 'tmarlog/db/v1'; // storage key stays; the schema version lives inside the document
 const LEGACY_KEY = 'training-log/db/v1'; // pre-rename key, read once and migrated
 
+/** Keys owned by this app: everything under tmarlog/ or training-log/, and the session. */
+const isAppKey = (k: string) => k.startsWith('tmarlog/') || k.startsWith('training-log/') || k === 'pb_auth';
+
 /**
  * Loads the whole DB once, keeps it in state, persists every change (debounced).
  * `onLocalChange` gets the dates (YYYY-MM-DD) of days the user changed, for sync;
@@ -87,5 +90,20 @@ export function useDb(onLocalChange?: (dates: string[]) => void) {
 
   const getDb = useCallback(() => dbRef.current, []);
 
-  return { db, update, replace, applyRemote, getDb };
+  /**
+   * Logout: removes every key of this app (journal, sync state, backups, conflict copies,
+   * unreadable-data copies, the pre-rename key and the session) and starts from an empty journal.
+   * Stop sync first (stopAndForgetSync), so it cannot write its state back afterwards.
+   */
+  const clearAll = useCallback(async () => {
+    if (timer.current) clearTimeout(timer.current); // a pending save would bring the old journal back
+    timer.current = null;
+    const empty = emptyDb();
+    dbRef.current = empty;
+    setDb(empty);
+    const keys = (await AsyncStorage.getAllKeys()).filter(isAppKey);
+    await AsyncStorage.multiRemove(keys);
+  }, []);
+
+  return { db, update, replace, applyRemote, getDb, clearAll };
 }

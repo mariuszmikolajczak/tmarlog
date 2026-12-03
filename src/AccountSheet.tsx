@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { AuthUser, login, loginErrorMessage, logout } from './api';
-import { SyncStatus, syncNow } from './sync';
-import { clock, syncDetail, waitingChanges } from './syncText';
+import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AuthUser, login, loginErrorMessage } from './api';
+import { SyncStatus, syncBeforeLogout, syncNow } from './sync';
+import { clock, syncDetail, unsentWarning, waitingChanges } from './syncText';
 import { C } from './theme';
 
 type Props = {
@@ -11,16 +11,20 @@ type Props = {
   onClose: () => void;
   /** Opens the conflict list (the account panel closes first). */
   onResolveConflicts: () => void;
+  /** Logs out and deletes this app's data from the device. */
+  onLogout: () => Promise<void>;
 };
 
 /** Account panel: password login, or who is logged in + logout. Rendered only while open. */
-export function AccountSheet({ user, sync, onClose, onResolveConflicts }: Props) {
+export function AccountSheet({ user, sync, onClose, onResolveConflicts, onLogout }: Props) {
   return (
     <Modal transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={s.backdrop} onPress={onClose}>
         {/* Inner Pressable swallows taps so they don't close the sheet. */}
         <Pressable style={s.sheet} onPress={() => {}}>
-          {user ? <LoggedIn user={user} sync={sync} onClose={onClose} onResolveConflicts={onResolveConflicts} /> : <LoginForm onDone={onClose} onCancel={onClose} />}
+          {user ? (
+            <LoggedIn user={user} sync={sync} onClose={onClose} onResolveConflicts={onResolveConflicts} onLogout={onLogout} />
+          ) : <LoginForm onDone={onClose} onCancel={onClose} />}
         </Pressable>
       </Pressable>
     </Modal>
@@ -105,12 +109,53 @@ function LoggedIn({
   sync,
   onClose,
   onResolveConflicts,
+  onLogout,
 }: {
   user: AuthUser;
   sync: SyncStatus;
   onClose: () => void;
   onResolveConflicts: () => void;
+  onLogout: () => Promise<void>;
 }) {
+  // Logout: send what is left, warn if something could not be sent, then delete local data.
+  const [out, setOut] = useState<null | 'sending' | 'clearing' | { unsent: number }>(null);
+
+  const finish = async () => {
+    setOut('clearing');
+    await onLogout();
+    onClose();
+  };
+  const startLogout = async () => {
+    setOut('sending');
+    const unsent = await syncBeforeLogout();
+    if (unsent > 0) setOut({ unsent });
+    else await finish();
+  };
+
+  if (out && typeof out === 'object') {
+    return (
+      <>
+        <Text style={s.title}>Wylogować?</Text>
+        <Text style={[s.text, s.warn]} accessibilityRole="alert">
+          {unsentWarning(out.unsent)}
+        </Text>
+        <Text style={s.text}>
+          Wylogowanie zawsze usuwa dziennik z tego urządzenia. Zmiany wyślesz, gdy wróci połączenie z serwerem
+          {sync.conflicts > 0 ? ' i gdy wybierzesz wersje dni w konflikcie' : ''}.
+          {Platform.OS === 'web' ? ' Możesz też najpierw zapisać kopię: Eksportuj JSON.' : ''}
+        </Text>
+        <View style={s.actions}>
+          <Pressable onPress={() => setOut(null)} style={s.btnGhost}>
+            <Text style={s.btnGhostText}>Anuluj</Text>
+          </Pressable>
+          <Pressable onPress={finish} style={s.btnDanger}>
+            <Text style={s.btnDangerText}>Wyloguj i usuń</Text>
+          </Pressable>
+        </View>
+      </>
+    );
+  }
+
   const busy = sync.phase === 'syncing';
   const waiting = sync.pending - sync.conflicts;
   const detail = syncDetail(sync);
@@ -148,14 +193,12 @@ function LoggedIn({
       </View>
 
       <View style={s.actions}>
-        <Pressable
-          onPress={() => {
-            logout();
-            onClose();
-          }}
-          style={s.btnOutline}
-        >
-          <Text style={s.btnOutlineText}>Wyloguj</Text>
+        <Pressable onPress={startLogout} disabled={out !== null} style={[s.btnOutline, out !== null && s.btnDisabled]}>
+          {out ? (
+            <Text style={s.btnOutlineText}>{out === 'sending' ? 'Wysyłam zmiany…' : 'Wylogowuję…'}</Text>
+          ) : (
+            <Text style={s.btnOutlineText}>Wyloguj</Text>
+          )}
         </Pressable>
         <Pressable onPress={onClose} style={s.btnGhost}>
           <Text style={s.btnGhostText}>Zamknij</Text>
@@ -212,6 +255,8 @@ const s = StyleSheet.create({
   center: { alignItems: 'center' },
   syncBox: { gap: 10, paddingTop: 12, borderTopWidth: 1, borderTopColor: C.cardBorder },
   warn: { color: C.danger },
+  btnDanger: { backgroundColor: C.danger, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 10 },
+  btnDangerText: { color: C.accentText, fontWeight: '800', fontSize: 15 },
   btnText: { color: C.accentText, fontWeight: '800', fontSize: 15 },
   btnOutline: { borderColor: C.accent, borderWidth: 1.5, paddingHorizontal: 16, paddingVertical: 8.5, borderRadius: 10 },
   btnOutlineText: { color: C.accent, fontWeight: '700', fontSize: 15 },

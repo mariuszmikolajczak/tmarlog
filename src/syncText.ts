@@ -48,3 +48,7 @@ export const syncDetail = (s: SyncStatus): string | null => {
   }
   return null;
 };
+
+/** Logout warning: "2 zmienione dni nie zostały wysłane. Wylogowanie je usunie." */
+export const unsentWarning = (n: number) =>
+  `${n} ${plural(n, 'zmieniony dzień nie został wysłany', 'zmienione dni nie zostały wysłane', 'zmienionych dni nie zostało wysłanych')}. Wylogowanie ${n === 1 ? 'go' : 'je'} usunie.`;
