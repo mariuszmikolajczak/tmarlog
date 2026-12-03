@@ -204,3 +204,35 @@ export const sameData = (a: unknown, b: unknown): boolean => {
 
 /** Delay before retry number `attempt` (1, 2, …) after a network error: 5 s doubling, max 5 min. */
 export const retryDelay = (attempt: number) => Math.min(5000 * 2 ** Math.max(0, attempt - 1), 5 * 60_000);
+
+// ---- Conflict resolution -----------------------------------------------------------
+
+export type ConflictChoice = 'mine' | 'server';
+
+/**
+ * The user picked a version for a day in conflict. Both answers adopt the server's rev:
+ * - 'mine': the local day stays and is uploaded over the server's (baseRev = server rev),
+ * - 'server': the caller writes conflict.data into the DB; the day is clean.
+ */
+export const resolveConflict = (s: SyncState, date: string, choice: ConflictChoice): SyncState => {
+  const m = meta(s, date);
+  if (!m.conflict) return s;
+  const { conflict: _drop, ...rest } = m;
+  return withDay(s, date, { ...rest, rev: m.conflict.rev, dirty: choice === 'mine' });
+};
+
+/** The version the user did not choose, kept on the device (tmarlog/conflict-copies/v1). */
+export type DiscardedCopy = { date: string; at: number; kept: ConflictChoice; discarded: Exercise[] };
+
+export const MAX_DISCARDED_COPIES = 50;
+
+/** Newest first, oldest dropped past the cap. */
+export const addDiscarded = (list: DiscardedCopy[], copy: DiscardedCopy): DiscardedCopy[] =>
+  [copy, ...list].slice(0, MAX_DISCARDED_COPIES);
+
+/** Days in conflict with both versions, oldest date first. */
+export const conflictDays = (s: SyncState, localOf: (date: string) => Exercise[]) =>
+  Object.keys(s.days)
+    .filter((date) => s.days[date].conflict)
+    .sort()
+    .map((date) => ({ date, rev: s.days[date].conflict!.rev, mine: localOf(date), server: s.days[date].conflict!.data }));

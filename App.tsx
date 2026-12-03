@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AccountSheet } from './src/AccountSheet';
 import { useAuth } from './src/api';
+import { ConflictSheet } from './src/ConflictSheet';
 import { CopyDaySheet } from './src/CopyDaySheet';
 import { ExerciseCard } from './src/ExerciseCard';
 import { DAYS, addWeeks, dayDate, isoWeek, mondayKey, weekRangeLabel, weekdayIndex } from './src/dates';
@@ -43,6 +44,7 @@ export default function App() {
   const [dragging, setDragging] = useState(false); // a set block is being dragged: freeze scrolling
   const [copyOpen, setCopyOpen] = useState(false); // "copy this day to…" sheet
   const [accountOpen, setAccountOpen] = useState(false);
+  const [conflictsOpen, setConflictsOpen] = useState(false);
   const auth = useAuth();
   const sync = useSync(getDb, applyRemote, db !== null && auth.ready, auth.user?.id ?? null);
 
@@ -130,6 +132,15 @@ export default function App() {
             );
           })}
         </View>
+
+        {sync.conflicts > 0 && (
+          <Pressable onPress={() => setConflictsOpen(true)} style={s.conflictBar} accessibilityRole="button">
+            <Text style={s.conflictText}>
+              ⚠ {sync.conflicts === 1 ? 'Dzień różni się od serwera' : `Dni różniące się od serwera: ${sync.conflicts}`}
+            </Text>
+            <Text style={s.conflictAction}>Wybierz wersję</Text>
+          </Pressable>
+        )}
       </View>
 
       <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" scrollEnabled={!dragging}>
@@ -191,7 +202,19 @@ export default function App() {
         )}
       </ScrollView>
 
-      {accountOpen && <AccountSheet user={auth.user} sync={sync} onClose={() => setAccountOpen(false)} />}
+      {accountOpen && (
+        <AccountSheet
+          user={auth.user}
+          sync={sync}
+          onClose={() => setAccountOpen(false)}
+          onResolveConflicts={() => {
+            setAccountOpen(false);
+            setConflictsOpen(true);
+          }}
+        />
+      )}
+
+      {conflictsOpen && <ConflictSheet db={db} onClose={() => setConflictsOpen(false)} />}
 
       {copyOpen && (
         <CopyDaySheet
@@ -292,5 +315,18 @@ const s = StyleSheet.create({
   backup: { marginTop: 24, alignItems: 'center', gap: 6 },
   backupText: { color: C.faint, fontSize: 12 },
   account: { alignSelf: 'center', paddingVertical: 8 },
+  conflictBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    borderColor: C.danger,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  conflictText: { color: C.danger, fontSize: 13, fontWeight: '600', flexShrink: 1 },
+  conflictAction: { color: C.text, fontSize: 13, fontWeight: '800', flexShrink: 0 },
   link: { color: C.muted, fontSize: 13, textDecorationLine: 'underline' },
 });
