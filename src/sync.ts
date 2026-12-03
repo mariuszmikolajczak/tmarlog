@@ -14,6 +14,7 @@ import {
   dayData,
   emptySyncState,
   forUser,
+  needsMerge,
   markDirty,
   onPushConflict,
   onPushed,
@@ -30,6 +31,8 @@ import {
  */
 
 const SYNC_KEY = 'tmarlog/sync/v1';
+/** Copy of the local DB taken right before it is merged into an account (importable as JSON). */
+export const PRE_SYNC_BACKUP_KEY = 'tmarlog/db/pre-sync-backup';
 const EDIT_DELAY = 3000;
 
 export type SyncPhase =
@@ -176,6 +179,13 @@ async function run() {
   };
   try {
     await loading;
+    if (needsMerge(state, uid)) {
+      // Login merges this device's days into the account: keep a copy first. No backup, no merge
+      // (a failed write throws, and the run is retried). An empty DB keeps the earlier copy.
+      const db = check().getDb()!;
+      if (Object.keys(db.weeks).length > 0) await AsyncStorage.setItem(PRE_SYNC_BACKUP_KEY, JSON.stringify(db));
+    }
+    // Same tick as reading the DB, so the queued days match it.
     setState(forUser(state, uid, check().getDb()!));
     await push(check);
     await pull(check);
