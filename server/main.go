@@ -24,6 +24,7 @@ func main() {
 		Automigrate: osutils.IsProbablyGoRun(),
 	})
 
+	registerDayHooks(app)
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		registerSyncRoutes(se)
 		return se.Next()

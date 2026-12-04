@@ -1,18 +1,18 @@
 // Pure sync bookkeeping: no I/O, no React. Tested with node --test (src/syncLogic.test.mjs),
 // hence the explicit .ts extensions and type-only imports.
-import { dateKey, fromDateKey } from './dates.ts';
-import { DAY_SCHEMA, migrateExercises } from './model.ts';
+import { addWeeks, dateKey, fromDateKey, mondayKey } from './dates.ts';
+import { DAY_SCHEMA, migrateExercises, previousWeekWithData } from './model.ts';
 import type { Db, Exercise } from './model.ts';
 
 /** A day as the sync API sends it. */
-export type ServerDay = { date: string; rev: number; schema: number; data: unknown; updated?: string };
+export type ServerDay = { date: string; version: string; schema: number; data: unknown; updated?: string };
 
 /** Server version that clashes with a local edit; resolved by the user (COD-74). */
-export type Conflict = { rev: number; data: Exercise[] };
+export type Conflict = { version: string; data: Exercise[] };
 
 export type DayMeta = {
-  /** Last server revision this device has (0 = never on the server). Sent as baseRev. */
-  rev: number;
+  /** Server version of the day this device has ('' = never on the server). Sent as baseVersion. */
+  version: string;
   /** Local edits not yet accepted by the server. */
   dirty: boolean;
   /** Bumped on every local edit, so an edit made while a push is in flight keeps the day dirty. */
@@ -21,16 +21,27 @@ export type DayMeta = {
 };
 
 export type SyncState = {
-  /** Account the revisions and cursor belong to (null = never logged in on this device). */
+  /** Account the versions belong to (null = never logged in on this device). */
   userId: string | null;
-  /** `updated` of the newest server change already pulled ('' = pull everything). */
-  cursor: string;
   days: Record<string, DayMeta>;
 };
 
-export const emptySyncState = (userId: string | null = null): SyncState => ({ userId, cursor: '', days: {} });
+export const emptySyncState = (userId: string | null = null): SyncState => ({ userId, days: {} });
 
-const meta = (s: SyncState, date: string): DayMeta => s.days[date] ?? { rev: 0, dirty: false, editSeq: 0 };
+/**
+ * Sync state as saved on the device, or null if unusable. A state from before day versions (with
+ * `rev` and `cursor`) is unusable too: the next sync then merges the device's days into the
+ * account again, which settles every day by content (see forUser).
+ */
+export const readSavedState = (saved: unknown): SyncState | null => {
+  if (!saved || typeof saved !== 'object') return null;
+  const { userId, days } = saved as Partial<SyncState>;
+  if (!days || typeof days !== 'object') return null;
+  if (!Object.values(days).every((m) => m && typeof m.version === 'string')) return null;
+  return { userId: typeof userId === 'string' ? userId : null, days };
+};
+
+const meta = (s: SyncState, date: string): DayMeta => s.days[date] ?? { version: '', dirty: false, editSeq: 0 };
 
 const withDay = (s: SyncState, date: string, m: DayMeta): SyncState => ({ ...s, days: { ...s.days, [date]: m } });
 
@@ -91,7 +102,7 @@ export const needsMerge = (s: SyncState, userId: string) => s.userId !== userId;
 
 /**
  * State for the account now logged in. Same account: unchanged. Different (or first) account:
- * merge. Revisions and cursor start over and every non-empty local day is queued for upload:
+ * merge. Versions start over and every non-empty local day is queued for upload:
  * - only on the device → created on the server,
  * - same on both → the 409 reply matches, nothing changes,
  * - different → conflict, both versions kept until the user chooses,
@@ -114,9 +125,9 @@ export const countPending = (s: SyncState) => Object.values(s.days).filter((m) =
 export const countConflicts = (s: SyncState) => Object.values(s.days).filter((m) => m.conflict).length;
 
 /** 200 from PUT: the server took the version sent when the day's editSeq was `sentSeq`. */
-export const onPushed = (s: SyncState, date: string, sentSeq: number, rev: number): SyncState => {
+export const onPushed = (s: SyncState, date: string, sentSeq: number, version: string): SyncState => {
   const m = meta(s, date);
-  return withDay(s, date, { ...m, rev, dirty: m.editSeq !== sentSeq });
+  return withDay(s, date, { ...m, version, dirty: m.editSeq !== sentSeq });
 };
 
 /** Thrown when the server holds a day format this app version can't read. */
@@ -128,28 +139,28 @@ export class SchemaTooNewError extends Error {
 }
 
 const readServer = (day: ServerDay): Exercise[] => {
-  // rev 0 = "no such day on the server" (schema 0, empty list) in a 409 reply.
-  if (day.rev === 0) return [];
+  // version '' = "no such day on the server" (schema 0, empty list) in a 409 reply.
+  if (day.version === '') return [];
   if (day.schema > DAY_SCHEMA) throw new SchemaTooNewError();
   return migrateExercises(day.schema, day.data);
 };
 
 /**
- * A server version that may clash with the local day. Same content: adopt its rev.
+ * A server version that may clash with the local day. Same content: adopt its version.
  * Different content while the day has local edits: conflict, keep both.
  */
-const reconcile = (s: SyncState, date: string, server: Exercise[], rev: number, local: Exercise[], sentSeq?: number) => {
+const reconcile = (s: SyncState, date: string, server: Exercise[], version: string, local: Exercise[], sentSeq?: number) => {
   const m = meta(s, date);
   if (sameData(server, local)) {
     const stillDirty = sentSeq !== undefined ? m.editSeq !== sentSeq : false;
-    return withDay(s, date, { rev, dirty: stillDirty, editSeq: m.editSeq });
+    return withDay(s, date, { version, dirty: stillDirty, editSeq: m.editSeq });
   }
-  return withDay(s, date, { ...m, rev: m.rev, dirty: true, conflict: { rev, data: server } });
+  return withDay(s, date, { ...m, dirty: true, conflict: { version, data: server } });
 };
 
 /**
- * 409 from PUT. `local` is the day as it is now. A server without the day (rev 0) means the
- * device's revision is stale (e.g. server restored): forget it, the next push creates the day.
+ * 409 from PUT. `local` is the day as it is now. A server without the day (version '') means the
+ * device's version is stale (e.g. server restored): forget it, the next push creates the day.
  */
 export const onPushConflict = (
   s: SyncState,
@@ -158,14 +169,14 @@ export const onPushConflict = (
   server: ServerDay,
   local: Exercise[],
 ): SyncState => {
-  if (server.rev === 0) return withDay(s, date, { ...meta(s, date), rev: 0 });
-  return reconcile(s, date, readServer(server), server.rev, local, sentSeq);
+  if (server.version === '') return withDay(s, date, { ...meta(s, date), version: '' });
+  return reconcile(s, date, readServer(server), server.version, local, sentSeq);
 };
 
 /**
- * Pulled changes. Returns the new state and the days to write into the local DB.
- * Server versions the device already has (rev not newer: our own pushes, `>=` cursor repeats)
- * are skipped. Throws SchemaTooNewError before changing anything if a day is too new.
+ * Pulled days. Returns the new state and the days to write into the local DB.
+ * Versions the device already has (e.g. our own push that raced the pull) are skipped.
+ * Throws SchemaTooNewError before changing anything if a day is too new.
  */
 export const applyPulled = (
   s: SyncState,
@@ -177,15 +188,60 @@ export const applyPulled = (
   const writes: { date: string; exercises: Exercise[] }[] = [];
   for (const { day, exercises } of parsed) {
     const m = meta(state, day.date);
-    if (day.rev <= m.rev) continue;
+    if (day.version === m.version) continue;
     if (!m.dirty) {
-      state = withDay(state, day.date, { ...m, rev: day.rev });
+      state = withDay(state, day.date, { ...m, version: day.version });
       writes.push({ date: day.date, exercises });
     } else {
-      state = reconcile(state, day.date, exercises, day.rev, localOf(day.date));
+      state = reconcile(state, day.date, exercises, day.version, localOf(day.date));
     }
   }
   return { state, writes };
+};
+
+// ---- Pull range ----------------------------------------------------------------------
+
+/** Weeks before the current one that every sync checks for changes from other devices. */
+export const PULL_WEEKS_BACK = 8;
+
+/**
+ * Dates every sync compares with the server: from 8 weeks before the current week to the end of
+ * the next one. (The server adds the last week with training before it.)
+ */
+export const pullRange = (today: Date) => {
+  const monday = mondayKey(today);
+  return { from: addWeeks(monday, -PULL_WEEKS_BACK), to: dateKey(addWeeks(monday, 1), 6) };
+};
+
+/**
+ * Versions the device has for the pull: days in [from, to] and in the last local week with
+ * training before `from`, so the server sends only what changed. Days never on the server
+ * ('' version) are left out: they go up with the push.
+ */
+export const pullVersions = (s: SyncState, db: Db, from: string, to: string): Record<string, string> => {
+  const prev = previousWeekWithData(db, from);
+  const prevEnd = prev ? dateKey(prev, 6) : '';
+  const out: Record<string, string> = {};
+  for (const [date, m] of Object.entries(s.days)) {
+    const inRange = date >= from && date <= to;
+    const inPrev = prev !== undefined && date >= prev && date <= prevEnd;
+    if (m.version && (inRange || inPrev)) out[date] = m.version;
+  }
+  return out;
+};
+
+/**
+ * Days the device has a version for but the server has none (e.g. the server was restored from
+ * a backup): forget the version and upload the day again. Days in conflict wait for the user.
+ */
+export const onMissing = (s: SyncState, dates: string[]): SyncState => {
+  let out = s;
+  for (const date of dates) {
+    const m = meta(out, date);
+    if (m.conflict) continue;
+    out = withDay(out, date, { ...m, version: '', dirty: true, editSeq: m.editSeq + 1 });
+  }
+  return out;
 };
 
 /** Structural equality of JSON values, ignoring object key order. */
@@ -210,15 +266,15 @@ export const retryDelay = (attempt: number) => Math.min(5000 * 2 ** Math.max(0, 
 export type ConflictChoice = 'mine' | 'server';
 
 /**
- * The user picked a version for a day in conflict. Both answers adopt the server's rev:
- * - 'mine': the local day stays and is uploaded over the server's (baseRev = server rev),
+ * The user picked a version for a day in conflict. Both answers adopt the server's version:
+ * - 'mine': the local day stays and is uploaded over the server's (baseVersion = server's),
  * - 'server': the caller writes conflict.data into the DB; the day is clean.
  */
 export const resolveConflict = (s: SyncState, date: string, choice: ConflictChoice): SyncState => {
   const m = meta(s, date);
   if (!m.conflict) return s;
   const { conflict: _drop, ...rest } = m;
-  return withDay(s, date, { ...rest, rev: m.conflict.rev, dirty: choice === 'mine' });
+  return withDay(s, date, { ...rest, version: m.conflict.version, dirty: choice === 'mine' });
 };
 
 /** The version the user did not choose, kept on the device (tmarlog/conflict-copies/v1). */
@@ -235,4 +291,4 @@ export const conflictDays = (s: SyncState, localOf: (date: string) => Exercise[]
   Object.keys(s.days)
     .filter((date) => s.days[date].conflict)
     .sort()
-    .map((date) => ({ date, rev: s.days[date].conflict!.rev, mine: localOf(date), server: s.days[date].conflict!.data }));
+    .map((date) => ({ date, version: s.days[date].conflict!.version, mine: localOf(date), server: s.days[date].conflict!.data }));

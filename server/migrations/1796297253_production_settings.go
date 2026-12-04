@@ -12,6 +12,9 @@ import (
 // (PocketBase's default link points to the dashboard at /_/, which nginx does not expose.)
 const resetPasswordPath = "/reset-password.html#token="
 
+// authTokenDuration: how long a login lasts, in seconds (30 days).
+const authTokenDuration = 30 * 24 * 60 * 60
+
 const resetPasswordBody = `<p>Cześć,</p>
 <p>Kliknij przycisk poniżej, aby ustawić nowe hasło do ` + core.EmailPlaceholderAppName + `.</p>
 <p>
@@ -53,6 +56,9 @@ func init() {
 		}
 		users.ResetPasswordTemplate.Subject = "Nowe hasło do " + core.EmailPlaceholderAppName
 		users.ResetPasswordTemplate.Body = resetPasswordBody
+		// Login lasts 30 days, renewed whenever the app starts online, so a phone used offline
+		// at the gym for a few weeks stays logged in.
+		users.AuthToken.Duration = authTokenDuration
 		return app.Save(users)
 	}, func(app core.App) error {
 		s := app.Settings()
@@ -71,6 +77,7 @@ func init() {
 		users.ResetPasswordTemplate.Subject = "Reset your " + core.EmailPlaceholderAppName + " password"
 		users.ResetPasswordTemplate.Body = strings.Replace(
 			resetPasswordBody, resetPasswordPath, "/_/#/auth/confirm-password-reset/", 1)
+		users.AuthToken.Duration = 432000 // PocketBase's default, 5 days
 		return app.Save(users)
 	})
 }
