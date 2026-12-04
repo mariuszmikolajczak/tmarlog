@@ -8,7 +8,6 @@ import { CopyDaySheet } from './src/CopyDaySheet';
 import { ExerciseCard } from './src/ExerciseCard';
 import { DAYS, addWeeks, dayDate, isoWeek, mondayKey, weekRangeLabel, weekdayIndex } from './src/dates';
 import {
-  Db,
   Exercise,
   cloneExercise,
   copyDayTo,
@@ -231,8 +230,6 @@ export default function App() {
           </>
         )}
 
-        {Platform.OS === 'web' && <Backup db={db} />}
-
         <Pressable onPress={() => setAccountOpen(true)} style={s.account}>
           <Text style={s.link}>{auth.user ? `Konto: ${auth.user.email}` : 'Zaloguj się ponownie'}</Text>
         </Pressable>
@@ -277,23 +274,6 @@ export default function App() {
 }
 
 /** Web-only JSON export of the journal on this device. */
-function Backup({ db }: { db: Db }) {
-  const exportJson = () => {
-    const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `tmarlog-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
-  return (
-    <View style={s.backup}>
-      <Text style={s.backupText}>Kopia dziennika z tego urządzenia:</Text>
-      <Pressable onPress={exportJson}><Text style={s.link}>Eksportuj JSON</Text></Pressable>
-    </View>
-  );
-}
-
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   top: {
@@ -335,8 +315,6 @@ const s = StyleSheet.create({
   addExText: { color: C.text, fontSize: 16, fontWeight: '700' },
   secondary: { alignSelf: 'center', paddingVertical: 8 },
   secondaryText: { color: C.muted, fontSize: 13, textDecorationLine: 'underline' },
-  backup: { marginTop: 24, alignItems: 'center', gap: 6 },
-  backupText: { color: C.faint, fontSize: 12 },
   account: { alignSelf: 'center', paddingVertical: 8 },
   conflictBar: {
     flexDirection: 'row',

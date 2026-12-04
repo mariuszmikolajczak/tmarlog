@@ -65,6 +65,8 @@ func registerSyncRoutes(se *core.ServeEvent) {
 	g.Bind(apis.RequireAuth("users"))
 	g.POST("/pull", handlePull).Bind(apis.BodyLimit(64 * 1024))
 	g.PUT("/days/{date}", handlePutDay).Bind(apis.BodyLimit(migrations.MaxDayBytes + 16*1024))
+	g.GET("/export", handleExport)
+	g.POST("/import", handleImport).Bind(apis.BodyLimit(maxImportBytes))
 }
 
 func dayFromRecord(r *core.Record) Day {

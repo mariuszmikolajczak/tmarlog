@@ -1,7 +1,18 @@
+import { ClientResponseError } from 'pocketbase';
 import { useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { AuthUser, login, loginErrorMessage, logout, requestPasswordReset, resetErrorMessage } from './api';
-import { SyncStatus, confirmLogin, syncBeforeLogout, syncNow } from './sync';
+import {
+  BackupDay,
+  ImportCounts,
+  backupDays,
+  backupFileName,
+  fileSummary,
+  importPreview,
+  importResult,
+  overwriteWarning,
+} from './backup';
+import { SyncStatus, confirmLogin, exportBackup, importBackup, syncBeforeLogout, syncNow } from './sync';
 import { clock, loginLossWarning, syncDetail, unsentWarning, waitingChanges } from './syncText';
 import { C } from './theme';
 
@@ -217,6 +228,9 @@ function LoggedIn({
     else await finish();
   };
 
+  const [importing, setImporting] = useState<ImportState | null>(null);
+  if (importing) return <ImportPanel state={importing} setState={setImporting} />;
+
   if (out && typeof out === 'object') {
     return (
       <>
@@ -227,7 +241,7 @@ function LoggedIn({
         <Text style={s.text}>
           Wylogowanie zawsze usuwa dziennik z tego urządzenia. Zmiany wyślesz, gdy wróci połączenie z serwerem
           {sync.conflicts > 0 ? ' i gdy wybierzesz wersje dni w konflikcie' : ''}.
-          {Platform.OS === 'web' ? ' Możesz też najpierw zapisać kopię: Eksportuj JSON.' : ''}
+          {Platform.OS === 'web' ? ' Możesz też najpierw zapisać kopię: Anuluj, potem Eksportuj JSON.' : ''}
         </Text>
         <View style={s.actions}>
           <Pressable onPress={() => setOut(null)} style={s.btnGhost}>
@@ -277,6 +291,8 @@ function LoggedIn({
         </Pressable>
       </View>
 
+      {Platform.OS === 'web' && <BackupLinks onImport={setImporting} />}
+
       <View style={s.actions}>
         <Pressable onPress={startLogout} disabled={out !== null} style={[s.btnOutline, out !== null && s.btnDisabled]}>
           {out ? (
@@ -287,6 +303,178 @@ function LoggedIn({
         </Pressable>
         <Pressable onPress={onClose} style={s.btnGhost}>
           <Text style={s.btnGhostText}>Zamknij</Text>
+        </Pressable>
+      </View>
+    </>
+  );
+}
+
+// ---- Backup (web) -------------------------------------------------------------------
+
+type ImportState = {
+  days: BackupDay[];
+  /** Dry run with overwrite: what the server would do. */
+  counts: ImportCounts;
+  overwrite: boolean;
+  phase: 'preview' | 'working' | 'done';
+  message?: string;
+  error?: string;
+};
+
+const offlineOr = (e: unknown, text: string) =>
+  e instanceof ClientResponseError && e.status === 0 ? 'Brak połączenia z serwerem. Spróbuj, gdy wróci sieć.' : text;
+
+function pickTextFile(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) file.text().then(resolve, () => resolve(null));
+      else resolve(null);
+    };
+    input.click();
+  });
+}
+
+function download(name: string, content: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/** Export: the whole journal from the server. Import: a backup file goes to the server. */
+function BackupLinks({ onImport }: { onImport: (s: ImportState) => void }) {
+  const [busy, setBusy] = useState<null | 'export' | 'import'>(null);
+  const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
+
+  const exportJson = async () => {
+    setBusy('export');
+    setNote(null);
+    try {
+      const { db, fromServer } = await exportBackup();
+      download(backupFileName(new Date()), JSON.stringify(db, null, 2));
+      if (!fromServer) setNote({ text: 'Brak połączenia z serwerem: zapisano tylko tygodnie z tego urządzenia.', error: true });
+    } catch (e) {
+      setNote({ text: offlineOr(e, 'Nie udało się pobrać dziennika z serwera.'), error: true });
+    }
+    setBusy(null);
+  };
+
+  const importJson = async () => {
+    setNote(null);
+    const text = await pickTextFile();
+    if (text === null) return;
+    let days: BackupDay[];
+    try {
+      days = backupDays(JSON.parse(text));
+    } catch {
+      setNote({ text: 'To nie jest plik kopii tmarlog.', error: true });
+      return;
+    }
+    if (days.length === 0) {
+      setNote({ text: fileSummary(days), error: true });
+      return;
+    }
+    setBusy('import');
+    try {
+      const counts = await importBackup(days, true, true);
+      onImport({ days, counts, overwrite: false, phase: 'preview' });
+    } catch (e) {
+      setNote({ text: offlineOr(e, 'Serwer nie przyjął pliku kopii.'), error: true });
+    }
+    setBusy(null);
+  };
+
+  return (
+    <View style={s.syncBox}>
+      <Text style={s.text}>Kopia zapasowa całego dziennika:</Text>
+      <View style={s.links}>
+        <Pressable onPress={exportJson} disabled={busy !== null} accessibilityRole="button">
+          <Text style={[s.link, busy !== null && s.btnDisabled]}>{busy === 'export' ? 'Pobieram…' : 'Eksportuj JSON'}</Text>
+        </Pressable>
+        <Pressable onPress={importJson} disabled={busy !== null} accessibilityRole="button">
+          <Text style={[s.link, busy !== null && s.btnDisabled]}>{busy === 'import' ? 'Sprawdzam…' : 'Importuj JSON'}</Text>
+        </Pressable>
+      </View>
+      {note && <Text style={[s.text, note.error && s.warn]}>{note.text}</Text>}
+    </View>
+  );
+}
+
+/** Import summary with the overwrite option, then the result. */
+function ImportPanel({ state, setState }: { state: ImportState; setState: (s: ImportState | null) => void }) {
+  const { days, counts, overwrite, phase } = state;
+  const replacing = overwrite ? counts.overwritten : 0;
+  const run = async () => {
+    setState({ ...state, phase: 'working', error: undefined });
+    try {
+      const done = await importBackup(days, overwrite, false);
+      setState({ ...state, phase: 'done', message: importResult(done, overwrite) });
+    } catch (e) {
+      setState({ ...state, phase: 'preview', error: offlineOr(e, 'Import się nie udał. Na serwerze nic się nie zmieniło.') });
+    }
+  };
+
+  if (phase === 'done') {
+    return (
+      <>
+        <Text style={s.title}>Import zakończony</Text>
+        <Text style={s.text} accessibilityRole="alert">
+          {state.message}
+        </Text>
+        <View style={s.actions}>
+          <Pressable onPress={() => setState(null)} style={s.btn}>
+            <Text style={s.btnText}>OK</Text>
+          </Pressable>
+        </View>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Text style={s.title}>Import kopii</Text>
+      <Text style={s.text}>
+        {fileSummary(days)}
+        {'\n'}
+        {importPreview(counts)}
+      </Text>
+      <Pressable
+        onPress={() => setState({ ...state, overwrite: !overwrite })}
+        disabled={phase === 'working'}
+        style={s.check}
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: overwrite }}
+      >
+        <View style={[s.box, overwrite && s.boxOn]}>{overwrite && <Text style={s.boxMark}>✓</Text>}</View>
+        <Text style={[s.text, s.checkLabel]}>Nadpisz dni na serwerze danymi z kopii</Text>
+      </Pressable>
+      <Text style={[s.text, replacing > 0 && s.warn]}>
+        {overwrite
+          ? replacing > 0
+            ? overwriteWarning(replacing)
+            : 'Żaden dzień na serwerze nie zostanie zmieniony.'
+          : 'Dni różniące się od serwera zostaną bez zmian. Puste dni z kopii nigdy nie usuwają treningów.'}
+      </Text>
+      {state.error && (
+        <Text style={s.error} accessibilityRole="alert">
+          {state.error}
+        </Text>
+      )}
+      <View style={s.actions}>
+        <Pressable onPress={() => setState(null)} disabled={phase === 'working'} style={s.btnGhost}>
+          <Text style={s.btnGhostText}>Anuluj</Text>
+        </Pressable>
+        <Pressable onPress={run} disabled={phase === 'working'} style={[replacing > 0 ? s.btnDanger : s.btn, phase === 'working' && s.btnDisabled]}>
+          {phase === 'working' ? (
+            <ActivityIndicator color={C.accentText} />
+          ) : (
+            <Text style={replacing > 0 ? s.btnDangerText : s.btnText}>{replacing > 0 ? 'Importuj i nadpisz' : 'Importuj'}</Text>
+          )}
         </Pressable>
       </View>
     </>
@@ -351,4 +539,18 @@ const s = StyleSheet.create({
   btnGhostText: { color: C.muted, fontWeight: '700', fontSize: 15 },
   footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
   link: { color: C.muted, fontSize: 13, fontWeight: '700', textDecorationLine: 'underline' },
+  links: { flexDirection: 'row', gap: 20 },
+  check: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  checkLabel: { color: C.text, flexShrink: 1 },
+  box: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: C.inputBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  boxOn: { backgroundColor: C.accent, borderColor: C.accent },
+  boxMark: { color: C.accentText, fontSize: 14, fontWeight: '800', lineHeight: 16 },
 });
