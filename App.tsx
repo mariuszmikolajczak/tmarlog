@@ -19,9 +19,10 @@ import {
   weekHasData,
 } from './src/model';
 import { useDb } from './src/storage';
-import { markLocalChange, stopAndForgetSync, syncNow, useSync } from './src/sync';
+import { markLocalChange, openWeek, stopAndForgetSync, syncNow, useSync } from './src/sync';
 import { SyncButton } from './src/SyncButton';
-import { expiredLabel } from './src/syncText';
+import { weekOnDevice } from './src/syncLogic';
+import { expiredLabel, weekMissingText } from './src/syncText';
 import { C } from './src/theme';
 
 /** Cross-platform confirm (Alert.alert buttons don't work on web). */
@@ -36,7 +37,7 @@ function confirm(title: string, message: string): Promise<boolean> {
 }
 
 export default function App() {
-  const { db, update, applyRemote, getDb, clearAll, clearForLogin } = useDb(markLocalChange);
+  const { db, update, applyRemote, dropWeeks, getDb, clearAll, clearForLogin } = useDb(markLocalChange);
   const today = new Date();
   const thisWeek = mondayKey(today);
   const [weekKey, setWeekKey] = useState(thisWeek);
@@ -46,7 +47,12 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [conflictsOpen, setConflictsOpen] = useState(false);
   const auth = useAuth();
-  const sync = useSync(getDb, applyRemote, clearForLogin, db !== null && auth.ready, auth.user);
+  const sync = useSync(getDb, applyRemote, dropWeeks, clearForLogin, db !== null && auth.ready, auth.user);
+  // Weeks outside the sync window are downloaded when opened (the device keeps only some).
+  const goToWeek = (week: string) => {
+    setWeekKey(week);
+    openWeek(week);
+  };
 
   // The journal needs an account. Without a session it stays usable only if it belongs to one
   // (the session expired: log in again). A login to another account first replaces it.
@@ -62,6 +68,8 @@ export default function App() {
     );
   }
 
+  const onDevice = weekOnDevice(db, weekKey, today);
+  const missing = onDevice ? null : weekMissingText(sync.week?.week === weekKey ? sync.week.state : undefined);
   const exercises = dayExercises(db, weekKey, day);
   const sourceWeek = previousWeekWithData(db, weekKey);
   const sourceDay = sourceWeek ? dayExercises(db, sourceWeek, day) : [];
@@ -109,17 +117,17 @@ export default function App() {
         {auth.user && <SyncButton status={sync} onSync={syncNow} onOpenAccount={() => setAccountOpen(true)} />}
         {/* Week switcher — tap the title to jump back to the current week */}
         <View style={s.weekRow}>
-          <Pressable onPress={() => setWeekKey(addWeeks(weekKey, -1))} style={s.arrow} accessibilityLabel="Poprzedni tydzień">
+          <Pressable onPress={() => goToWeek(addWeeks(weekKey, -1))} style={s.arrow} accessibilityLabel="Poprzedni tydzień">
             <Text style={s.arrowText}>‹</Text>
           </Pressable>
-          <Pressable onPress={() => setWeekKey(thisWeek)} style={{ alignItems: 'center', flex: 1 }}>
+          <Pressable onPress={() => goToWeek(thisWeek)} style={{ alignItems: 'center', flex: 1 }}>
             <Text style={s.weekTitle}>Tydzień {isoWeek(weekKey)}</Text>
             <Text style={s.weekSub}>
               {weekRangeLabel(weekKey)}
               {weekKey === thisWeek ? ' · bieżący' : ''}
             </Text>
           </Pressable>
-          <Pressable onPress={() => setWeekKey(addWeeks(weekKey, 1))} style={s.arrow} accessibilityLabel="Następny tydzień">
+          <Pressable onPress={() => goToWeek(addWeeks(weekKey, 1))} style={s.arrow} accessibilityLabel="Następny tydzień">
             <Text style={s.arrowText}>›</Text>
           </Pressable>
         </View>
@@ -157,51 +165,70 @@ export default function App() {
       </View>
 
       <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" scrollEnabled={!dragging}>
-        {exercises.length === 0 && (
+        {missing && (
           <View style={s.empty}>
-            <Text style={s.emptyTitle}>Brak ćwiczeń w tym dniu</Text>
-            {sourceWeek && !weekHasData(db, weekKey) && (
-              <Pressable onPress={copyWeek} style={s.primary}>
-                <Text style={s.primaryText}>Skopiuj cały tydzień {isoWeek(sourceWeek)}</Text>
-              </Pressable>
-            )}
-            {sourceDay.length > 0 && (
-              <Pressable onPress={copyDay} style={s.primaryOutline}>
-                <Text style={s.primaryOutlineText}>
-                  Tylko {DAYS[day]} z tyg. {isoWeek(sourceWeek!)} ({sourceDay.length} ćw.)
-                </Text>
+            {missing.action === null && <ActivityIndicator color={C.accent} />}
+            <Text style={[s.emptyTitle, { textAlign: 'center' }]}>{missing.text}</Text>
+            {missing.action && (
+              <Pressable
+                onPress={() => (missing.action === 'login' ? setAccountOpen(true) : syncNow())}
+                style={s.primaryOutline}
+              >
+                <Text style={s.primaryOutlineText}>{missing.action === 'login' ? 'Zaloguj się' : 'Spróbuj ponownie'}</Text>
               </Pressable>
             )}
           </View>
         )}
 
-        {exercises.map((ex) => (
-          <ExerciseCard
-            key={ex.id}
-            exercise={ex}
-            previous={findPrevious(db, weekKey, day, ex.name)}
-            onChange={(next) => setDayList((list) => list.map((e) => (e.id === ex.id ? next : e)))}
-            onDelete={() => removeExercise(ex)}
-            onDragActive={setDragging}
-          />
-        ))}
+        {!missing && (
+          <>
+            {exercises.length === 0 && (
+              <View style={s.empty}>
+                <Text style={s.emptyTitle}>Brak ćwiczeń w tym dniu</Text>
+                {sourceWeek && !weekHasData(db, weekKey) && (
+                  <Pressable onPress={copyWeek} style={s.primary}>
+                    <Text style={s.primaryText}>Skopiuj cały tydzień {isoWeek(sourceWeek)}</Text>
+                  </Pressable>
+                )}
+                {sourceDay.length > 0 && (
+                  <Pressable onPress={copyDay} style={s.primaryOutline}>
+                    <Text style={s.primaryOutlineText}>
+                      Tylko {DAYS[day]} z tyg. {isoWeek(sourceWeek!)} ({sourceDay.length} ćw.)
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
 
-        <Pressable onPress={() => setDayList((list) => [...list, newExercise()])} style={s.addEx}>
-          <Text style={s.addExText}>+ Dodaj ćwiczenie</Text>
-        </Pressable>
+            {exercises.map((ex) => (
+              <ExerciseCard
+                key={ex.id}
+                exercise={ex}
+                previous={findPrevious(db, weekKey, day, ex.name)}
+                onChange={(next) => setDayList((list) => list.map((e) => (e.id === ex.id ? next : e)))}
+                onDelete={() => removeExercise(ex)}
+                onDragActive={setDragging}
+              />
+            ))}
 
-        {exercises.length > 0 && (
-          <Pressable onPress={() => setCopyOpen(true)} style={s.secondary}>
-            <Text style={s.secondaryText}>Kopiuj ten dzień na inny…</Text>
-          </Pressable>
-        )}
+            <Pressable onPress={() => setDayList((list) => [...list, newExercise()])} style={s.addEx}>
+              <Text style={s.addExText}>+ Dodaj ćwiczenie</Text>
+            </Pressable>
 
-        {sourceWeek && weekHasData(db, weekKey) && (
-          <Pressable onPress={copyWeek} style={s.secondary}>
-            <Text style={s.secondaryText}>
-              Skopiuj cały tydzień {isoWeek(sourceWeek)} ({weekRangeLabel(sourceWeek)})
-            </Text>
-          </Pressable>
+            {exercises.length > 0 && (
+              <Pressable onPress={() => setCopyOpen(true)} style={s.secondary}>
+                <Text style={s.secondaryText}>Kopiuj ten dzień na inny…</Text>
+              </Pressable>
+            )}
+
+            {sourceWeek && weekHasData(db, weekKey) && (
+              <Pressable onPress={copyWeek} style={s.secondary}>
+                <Text style={s.secondaryText}>
+                  Skopiuj cały tydzień {isoWeek(sourceWeek)} ({weekRangeLabel(sourceWeek)})
+                </Text>
+              </Pressable>
+            )}
+          </>
         )}
 
         {Platform.OS === 'web' && <Backup db={db} />}
@@ -240,7 +267,7 @@ export default function App() {
             update((d) => copyDayTo(d, { week: weekKey, day }, to, mode));
             setCopyOpen(false);
             // Show the result: jump to the day we just copied onto.
-            setWeekKey(to.week);
+            goToWeek(to.week);
             setDay(to.day);
           }}
         />

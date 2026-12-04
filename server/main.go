@@ -25,6 +25,7 @@ func main() {
 	})
 
 	registerDayHooks(app)
+	registerMailGuard(app)
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 		registerSyncRoutes(se)
 		return se.Next()
@@ -33,4 +34,17 @@ func main() {
 	if err := app.Start(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// registerMailGuard sends no mail while SMTP is not configured. PocketBase would otherwise hand it
+// to the system's sendmail, so a local install mails real addresses (e.g. new-login alerts for
+// test accounts). Where SMTP is set up (production), mail goes out as usual.
+func registerMailGuard(app core.App) {
+	app.OnMailerSend().BindFunc(func(e *core.MailerEvent) error {
+		if !e.App.Settings().SMTP.Enabled {
+			e.App.Logger().Info("Mail not sent: SMTP is not configured", "subject", e.Message.Subject, "to", e.Message.To)
+			return nil
+		}
+		return e.Next()
+	})
 }

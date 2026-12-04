@@ -29,12 +29,15 @@ export type SyncState = {
   /** That account's e-mail, for "log in again" (the session that held it may be gone). */
   email: string | null;
   days: Record<string, DayMeta>;
+  /** Weeks (Monday keys) outside the sync window the user opened, most recent first (keepWeeks). */
+  recent: string[];
 };
 
 export const emptySyncState = (userId: string | null = null, email: string | null = null): SyncState => ({
   userId,
   email,
   days: {},
+  recent: [],
 });
 
 /**
@@ -44,7 +47,7 @@ export const emptySyncState = (userId: string | null = null, email: string | nul
  */
 export const readSavedState = (saved: unknown): SyncState | null => {
   if (!saved || typeof saved !== 'object') return null;
-  const { userId, email, days } = saved as Partial<SyncState>;
+  const { userId, email, days, recent } = saved as Partial<SyncState>;
   if (!days || typeof days !== 'object') return null;
   const out: Record<string, DayMeta> = {};
   for (const [date, m] of Object.entries(days as Record<string, Partial<DayMeta>>)) {
@@ -52,7 +55,12 @@ export const readSavedState = (saved: unknown): SyncState | null => {
     if (typeof m.version === 'string') out[date] = m as DayMeta;
     else if (m.dirty) out[date] = { version: '', dirty: true, editSeq: typeof m.editSeq === 'number' ? m.editSeq : 0 };
   }
-  return { userId: typeof userId === 'string' ? userId : null, email: typeof email === 'string' ? email : null, days: out };
+  return {
+    userId: typeof userId === 'string' ? userId : null,
+    email: typeof email === 'string' ? email : null,
+    days: out,
+    recent: Array.isArray(recent) ? recent.filter((w) => typeof w === 'string').slice(0, RECENT_WEEKS) : [],
+  };
 };
 
 const meta = (s: SyncState, date: string): DayMeta => s.days[date] ?? { version: '', dirty: false, editSeq: 0 };
@@ -90,9 +98,13 @@ export const dayData = (db: Db, date: string): Exercise[] => {
   return db.weeks[week]?.days[day] ?? [];
 };
 
-/** Writes whole days into the DB (immutably). */
-export const setDays = (db: Db, days: { date: string; exercises: Exercise[] }[]): Db => {
+/**
+ * Writes whole days into the DB (immutably). `loadedWeeks` get an entry even without days: a week
+ * downloaded from the server that is empty there is then known to be empty (weekOnDevice).
+ */
+export const setDays = (db: Db, days: { date: string; exercises: Exercise[] }[], loadedWeeks: string[] = []): Db => {
   const weeks = { ...db.weeks };
+  for (const week of loadedWeeks) weeks[week] ??= { days: {} };
   for (const { date, exercises } of days) {
     const { week, day } = fromDateKey(date);
     const w = weeks[week] ?? { days: {} };
@@ -223,6 +235,71 @@ export const pullRange = (today: Date) => {
   const monday = mondayKey(today);
   return { from: addWeeks(monday, -PULL_WEEKS_BACK), to: dateKey(addWeeks(monday, 1), 6) };
 };
+
+/** The week range [first Monday, last Monday] every sync keeps up to date (pullRange). */
+export const inWindow = (week: string, today: Date) => {
+  const { from, to } = pullRange(today);
+  return week >= from && week <= to;
+};
+
+/** Older (or later) weeks opened by the user that stay on the device, besides the window. */
+export const RECENT_WEEKS = 20;
+
+/** The user opened `week`: it moves to the front of the recently opened weeks (inside the window: no-op). */
+export const openedWeek = (s: SyncState, week: string, today: Date): SyncState => {
+  if (inWindow(week, today) || s.recent[0] === week) return s;
+  return { ...s, recent: [week, ...s.recent.filter((w) => w !== week)].slice(0, RECENT_WEEKS) };
+};
+
+/**
+ * The week's days are on the device, so it can be shown without the server: the window (kept up to
+ * date by every sync) or a week in the local DB (downloaded before, or kept with unsent edits).
+ */
+export const weekOnDevice = (db: Db, week: string, today: Date) => inWindow(week, today) || week in db.weeks;
+
+/**
+ * Weeks the device keeps; the rest of the history stays on the server only:
+ * - the window (current and next week, 8 before),
+ * - the recently opened weeks,
+ * - weeks with days not on the server yet (edited or in conflict): never dropped,
+ * - for each of these, the last earlier week with training ("last time" hints, "copy week").
+ */
+export const keepWeeks = (s: SyncState, db: Db, today: Date): Set<string> => {
+  const keep = new Set(Object.keys(db.weeks).filter((w) => inWindow(w, today)));
+  keep.add(pullRange(today).from);
+  for (const w of s.recent) keep.add(w);
+  for (const [date, m] of Object.entries(s.days)) if (m.dirty || m.conflict) keep.add(fromDateKey(date).week);
+  for (const w of [...keep]) {
+    const prev = previousWeekWithData(db, w);
+    if (prev) keep.add(prev);
+  }
+  return keep;
+};
+
+/** Weeks in the local DB to drop (see keepWeeks). */
+export const weeksToDrop = (s: SyncState, db: Db, today: Date): string[] => {
+  const keep = keepWeeks(s, db, today);
+  return Object.keys(db.weeks).filter((w) => !keep.has(w)).sort();
+};
+
+/** Forgets the versions of the days of dropped weeks, so the next download of a week sends them all. */
+export const forgetWeeks = (s: SyncState, weeks: string[]): SyncState => {
+  const drop = new Set(weeks);
+  const days = Object.fromEntries(
+    Object.entries(s.days).filter(([date, m]) => m.dirty || m.conflict || !drop.has(fromDateKey(date).week)),
+  );
+  return { ...s, days, recent: s.recent.filter((w) => !drop.has(w)) };
+};
+
+/** Removes whole weeks from the DB (immutably). */
+export const withoutWeeks = (db: Db, weeks: string[]): Db => {
+  const out = { ...db.weeks };
+  for (const w of weeks) delete out[w];
+  return { ...db, weeks: out };
+};
+
+/** Date range of one week, for downloading a week outside the window. */
+export const weekRange = (week: string) => ({ from: week, to: dateKey(week, 6) });
 
 /**
  * Versions the device has for the pull: days in [from, to] and in the last local week with

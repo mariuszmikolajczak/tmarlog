@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Db, Exercise, emptyDb, migrate } from './model';
-import { changedDates, setDays } from './syncLogic';
+import { changedDates, setDays, withoutWeeks } from './syncLogic';
 
 const KEY = 'tmarlog/db/v1'; // storage key stays; the schema version lives inside the document
 const LEGACY_KEY = 'training-log/db/v1'; // pre-rename key, read once and migrated
@@ -77,16 +77,37 @@ export function useDb(onLocalChange?: (dates: string[]) => void) {
 
   /**
    * Writes days pulled from the server. The in-memory DB changes synchronously; the returned
-   * promise resolves once it is saved, so sync can record the new revisions only after that.
+   * promise resolves once it is saved, so sync can record the new versions only after that.
    */
   const applyRemote = useCallback(
-    (days: { date: string; exercises: Exercise[] }[]): Promise<void> => {
+    (days: { date: string; exercises: Exercise[] }[], loadedWeeks: string[] = []): Promise<void> => {
       const cur = dbRef.current;
-      if (!cur || days.length === 0) return Promise.resolve();
-      return commit(setDays(cur, days), true);
+      if (!cur) return Promise.resolve();
+      const next = setDays(cur, days, loadedWeeks);
+      if (days.length === 0 && Object.keys(next.weeks).length === Object.keys(cur.weeks).length) return Promise.resolve();
+      return commit(next, true);
     },
     [commit],
   );
+
+  /**
+   * Removes weeks sync no longer keeps on the device. Memory changes now; the journal is saved
+   * once `after` resolves (sync has saved the state without those weeks), and saved as it is then.
+   */
+  const dropWeeks = useCallback((weeks: string[], after: Promise<void>) => {
+    const cur = dbRef.current;
+    if (!cur) return;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    const next = withoutWeeks(cur, weeks);
+    dbRef.current = next;
+    setDb(next);
+    after
+      .then(() => {
+        if (dbRef.current && !timer.current) return AsyncStorage.setItem(KEY, JSON.stringify(dbRef.current));
+      })
+      .catch(() => {});
+  }, []);
 
   const getDb = useCallback(() => dbRef.current, []);
 
@@ -110,5 +131,5 @@ export function useDb(onLocalChange?: (dates: string[]) => void) {
   /** Another account logged in: its journal comes from the server (sync's reset). */
   const clearForLogin = useCallback(() => wipe(true), [wipe]);
 
-  return { db, update, replace, applyRemote, getDb, clearAll, clearForLogin };
+  return { db, update, replace, applyRemote, dropWeeks, getDb, clearAll, clearForLogin };
 }
