@@ -183,4 +183,5 @@ rsync -av --delete dist/ <server>:/var/www/<site>/
 
 `npm run build:web` ignores `.env` files on purpose. A plain `npx expo export` would bake the
 development `EXPO_PUBLIC_API_URL` from `.env.local` into the bundle, and the deployed app would talk
-to `127.0.0.1:8090`. Deploy the backend before a PWA version that needs new API endpoints.
+to `127.0.0.1:8090`. Deploy the backend before a PWA version that needs new API endpoints, and
+reinstall the nginx snippets if they changed (step 4).
