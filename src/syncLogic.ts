@@ -21,24 +21,38 @@ export type DayMeta = {
 };
 
 export type SyncState = {
-  /** Account the versions belong to (null = never logged in on this device). */
+  /**
+   * Account the journal on this device belongs to (null = none: never logged in, or logged out).
+   * It stays when the session expires, so the journal stays usable until the next login.
+   */
   userId: string | null;
+  /** That account's e-mail, for "log in again" (the session that held it may be gone). */
+  email: string | null;
   days: Record<string, DayMeta>;
 };
 
-export const emptySyncState = (userId: string | null = null): SyncState => ({ userId, days: {} });
+export const emptySyncState = (userId: string | null = null, email: string | null = null): SyncState => ({
+  userId,
+  email,
+  days: {},
+});
 
 /**
- * Sync state as saved on the device, or null if unusable. A state from before day versions (with
- * `rev` and `cursor`) is unusable too: the next sync then merges the device's days into the
- * account again, which settles every day by content (see forUser).
+ * Sync state as saved on the device, or null if unusable. A state from before day versions keeps
+ * its account and unsent edits: without a version, an edited day goes up as new and the server's
+ * 409 settles it by content (same = adopted, different = conflict); other days come with the pull.
  */
 export const readSavedState = (saved: unknown): SyncState | null => {
   if (!saved || typeof saved !== 'object') return null;
-  const { userId, days } = saved as Partial<SyncState>;
+  const { userId, email, days } = saved as Partial<SyncState>;
   if (!days || typeof days !== 'object') return null;
-  if (!Object.values(days).every((m) => m && typeof m.version === 'string')) return null;
-  return { userId: typeof userId === 'string' ? userId : null, days };
+  const out: Record<string, DayMeta> = {};
+  for (const [date, m] of Object.entries(days as Record<string, Partial<DayMeta>>)) {
+    if (!m || typeof m !== 'object') return null;
+    if (typeof m.version === 'string') out[date] = m as DayMeta;
+    else if (m.dirty) out[date] = { version: '', dirty: true, editSeq: typeof m.editSeq === 'number' ? m.editSeq : 0 };
+  }
+  return { userId: typeof userId === 'string' ? userId : null, email: typeof email === 'string' ? email : null, days: out };
 };
 
 const meta = (s: SyncState, date: string): DayMeta => s.days[date] ?? { version: '', dirty: false, editSeq: 0 };
@@ -97,22 +111,19 @@ export const markDirty = (s: SyncState, dates: string[]): SyncState => {
   return out;
 };
 
-/** True when logging `userId` in merges this device's data into that account (see forUser). */
-export const needsMerge = (s: SyncState, userId: string) => s.userId !== userId;
-
 /**
- * State for the account now logged in. Same account: unchanged. Different (or first) account:
- * merge. Versions start over and every non-empty local day is queued for upload:
- * - only on the device → created on the server,
- * - same on both → the 409 reply matches, nothing changes,
- * - different → conflict, both versions kept until the user chooses,
- * - only on the server → arrives with the pull.
- * Empty local days are not uploaded: logging in never clears a day on the server.
+ * Days that logging in to account `userId` would delete. The journal on the device belongs to one
+ * account; another login (or the first one, over a journal kept without logging in) clears it
+ * and loads that account's days from the server. Lost are:
+ * - another account's days not on the server yet (edited or in conflict),
+ * - every non-empty day of a journal that belongs to no account (kept before login was required:
+ *   none of it is known to be on a server).
+ * 0 = nothing to lose (same account, or an empty journal): no need to ask.
  */
-export const forUser = (s: SyncState, userId: string, db: Db): SyncState => {
-  if (!needsMerge(s, userId)) return s;
-  const dates = dbDates(db).filter((date) => dayData(db, date).length > 0);
-  return markDirty(emptySyncState(userId), dates);
+export const lostOnLogin = (s: SyncState, userId: string, db: Db): number => {
+  if (s.userId === userId) return 0;
+  if (s.userId !== null) return countPending(s);
+  return dbDates(db).filter((date) => dayData(db, date).length > 0).length;
 };
 
 /** Days to upload, oldest first. Days in conflict wait for the user's choice. */

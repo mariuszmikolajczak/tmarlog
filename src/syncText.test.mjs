@@ -1,7 +1,7 @@
 // Unit tests for sync status texts. Run: npm test.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clock, plural, syncDetail, syncLabel, unsentWarning, waitingChanges } from './syncText.ts';
+import { clock, expiredLabel, loginLossWarning, plural, syncDetail, syncLabel, unsentWarning, waitingChanges } from './syncText.ts';
 
 const st = (fields) => ({ phase: 'idle', pending: 0, conflicts: 0, lastSync: null, ...fields });
 const at = new Date(2026, 11, 2, 9, 5).getTime();
@@ -40,4 +40,21 @@ test('logout warning', () => {
   assert.equal(unsentWarning(1), '1 zmieniony dzień nie został wysłany. Wylogowanie go usunie.');
   assert.equal(unsentWarning(2), '2 zmienione dni nie zostały wysłane. Wylogowanie je usunie.');
   assert.equal(unsentWarning(5), '5 zmienionych dni nie zostało wysłanych. Wylogowanie je usunie.');
+});
+
+test('warning before a login that deletes the journal', () => {
+  assert.equal(
+    loginLossWarning(2, { email: 'ala@example.com' }),
+    'Dziennik na tym urządzeniu należy do konta ala@example.com: 2 zmienione dni nie zostały wysłane na serwer. Zalogowanie na to konto je usunie.',
+  );
+  assert.match(loginLossWarning(1, { email: null }), /konta innego użytkownika: 1 zmieniony dzień nie został wysłany na serwer\. Zalogowanie na to konto go usunie\.$/);
+  assert.equal(
+    loginLossWarning(5, null),
+    'Na tym urządzeniu jest dziennik zapisany bez logowania: 5 dni z ćwiczeniami. Zalogowanie usunie go z tego urządzenia i pobierze dziennik Twojego konta z serwera.',
+  );
+});
+
+test('expired session bar', () => {
+  assert.equal(expiredLabel(0), 'Sesja wygasła');
+  assert.equal(expiredLabel(2), 'Sesja wygasła · 2 zmiany czekają');
 });

@@ -1,7 +1,7 @@
 import { StatusBar } from 'expo-status-bar';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { AccountSheet } from './src/AccountSheet';
+import { AccountSheet, LoginConfirm, LoginScreen } from './src/AccountSheet';
 import { logout, useAuth } from './src/api';
 import { ConflictSheet } from './src/ConflictSheet';
 import { CopyDaySheet } from './src/CopyDaySheet';
@@ -14,7 +14,6 @@ import {
   copyDayTo,
   dayExercises,
   findPrevious,
-  migrate,
   newExercise,
   previousWeekWithData,
   weekHasData,
@@ -22,6 +21,7 @@ import {
 import { useDb } from './src/storage';
 import { markLocalChange, stopAndForgetSync, syncNow, useSync } from './src/sync';
 import { SyncButton } from './src/SyncButton';
+import { expiredLabel } from './src/syncText';
 import { C } from './src/theme';
 
 /** Cross-platform confirm (Alert.alert buttons don't work on web). */
@@ -36,7 +36,7 @@ function confirm(title: string, message: string): Promise<boolean> {
 }
 
 export default function App() {
-  const { db, update, replace, applyRemote, getDb, clearAll } = useDb(markLocalChange);
+  const { db, update, applyRemote, getDb, clearAll, clearForLogin } = useDb(markLocalChange);
   const today = new Date();
   const thisWeek = mondayKey(today);
   const [weekKey, setWeekKey] = useState(thisWeek);
@@ -46,9 +46,15 @@ export default function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [conflictsOpen, setConflictsOpen] = useState(false);
   const auth = useAuth();
-  const sync = useSync(getDb, applyRemote, db !== null && auth.ready, auth.user?.id ?? null);
+  const sync = useSync(getDb, applyRemote, clearForLogin, db !== null && auth.ready, auth.user);
 
-  if (!db) {
+  // The journal needs an account. Without a session it stays usable only if it belongs to one
+  // (the session expired: log in again). A login to another account first replaces it.
+  if (auth.ready && sync.ready && auth.user && sync.phase === 'confirm-login') {
+    return <LoginConfirm user={auth.user} sync={sync} />;
+  }
+  if (auth.ready && sync.ready && !auth.user && !sync.account) return <LoginScreen />;
+  if (!db || !auth.ready || !sync.ready || (auth.user && sync.account?.id !== auth.user.id)) {
     return (
       <View style={[s.root, { justifyContent: 'center' }]}>
         <ActivityIndicator color={C.accent} />
@@ -133,6 +139,13 @@ export default function App() {
           })}
         </View>
 
+        {!auth.user && (
+          <Pressable onPress={() => setAccountOpen(true)} style={s.conflictBar} accessibilityRole="button">
+            <Text style={s.conflictText}>{expiredLabel(sync.pending)}</Text>
+            <Text style={s.conflictAction}>Zaloguj się</Text>
+          </Pressable>
+        )}
+
         {sync.conflicts > 0 && (
           <Pressable onPress={() => setConflictsOpen(true)} style={s.conflictBar} accessibilityRole="button">
             <Text style={s.conflictText}>
@@ -191,15 +204,11 @@ export default function App() {
           </Pressable>
         )}
 
-        {Platform.OS === 'web' && <Backup db={db} onImport={replace} />}
+        {Platform.OS === 'web' && <Backup db={db} />}
 
-        {auth.ready && (
-          <Pressable onPress={() => setAccountOpen(true)} style={s.account}>
-            <Text style={s.link}>
-              {auth.user ? `Konto: ${auth.user.email}` : 'Zaloguj się, aby synchronizować'}
-            </Text>
-          </Pressable>
-        )}
+        <Pressable onPress={() => setAccountOpen(true)} style={s.account}>
+          <Text style={s.link}>{auth.user ? `Konto: ${auth.user.email}` : 'Zaloguj się ponownie'}</Text>
+        </Pressable>
       </ScrollView>
 
       {accountOpen && (
@@ -240,8 +249,8 @@ export default function App() {
   );
 }
 
-/** Web-only JSON export/import, since data lives in this browser's storage. */
-function Backup({ db, onImport }: { db: Db; onImport: (db: Db) => void }) {
+/** Web-only JSON export of the journal on this device. */
+function Backup({ db }: { db: Db }) {
   const exportJson = () => {
     const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -250,29 +259,10 @@ function Backup({ db, onImport }: { db: Db; onImport: (db: Db) => void }) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
-  const importJson = () => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'application/json,.json';
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      try {
-        const parsed = migrate(JSON.parse(await file.text())); // accepts older backups too
-        if (await confirm('Zaimportować?', 'Obecne dane zostaną zastąpione.')) onImport(parsed);
-      } catch {
-        window.alert('Nieprawidłowy plik kopii zapasowej.');
-      }
-    };
-    input.click();
-  };
   return (
     <View style={s.backup}>
-      <Text style={s.backupText}>Dane są zapisane lokalnie w tej przeglądarce.</Text>
-      <View style={{ flexDirection: 'row', gap: 20 }}>
-        <Pressable onPress={exportJson}><Text style={s.link}>Eksportuj JSON</Text></Pressable>
-        <Pressable onPress={importJson}><Text style={s.link}>Importuj JSON</Text></Pressable>
-      </View>
+      <Text style={s.backupText}>Kopia dziennika z tego urządzenia:</Text>
+      <Pressable onPress={exportJson}><Text style={s.link}>Eksportuj JSON</Text></Pressable>
     </View>
   );
 }
