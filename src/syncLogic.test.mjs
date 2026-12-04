@@ -11,12 +11,17 @@ import {
   conflictDays,
   changedDates,
   countPending,
+  RECENT_WEEKS,
   emptySyncState,
+  forgetWeeks,
+  inWindow,
+  keepWeeks,
   lostOnLogin,
   markDirty,
   onMissing,
   onPushConflict,
   onPushed,
+  openedWeek,
   pendingDates,
   pullRange,
   pullVersions,
@@ -25,6 +30,10 @@ import {
   retryDelay,
   sameData,
   setDays,
+  weekOnDevice,
+  weekRange,
+  weeksToDrop,
+  withoutWeeks,
 } from './syncLogic.ts';
 
 const ex = (name) => ({ id: name, name, groups: [{ id: `${name}-g`, kind: 'work', weight: '50', sets: '3', reps: '5' }] });
@@ -255,9 +264,15 @@ describe('pull', () => {
 
 describe('saved sync state', () => {
   test('current state loads as is', () => {
-    const saved = { userId: 'u1', email: 'a@example.com', days: { '2026-11-23': { version: 'v1', dirty: false, editSeq: 0 } } };
+    const saved = {
+      userId: 'u1',
+      email: 'a@example.com',
+      days: { '2026-11-23': { version: 'v1', dirty: false, editSeq: 0 } },
+      recent: ['2026-03-02'],
+    };
     assert.deepEqual(readSavedState(saved), saved);
     assert.equal(readSavedState({ userId: 'u1', days: {} }).email, null, 'saved before the e-mail was kept');
+    assert.deepEqual(readSavedState({ userId: 'u1', days: {} }).recent, [], 'saved before recent weeks were kept');
   });
 
   test('state from before versions keeps the account and unsent edits', () => {
@@ -270,10 +285,94 @@ describe('saved sync state', () => {
       userId: 'u1',
       email: null,
       days: { '2026-11-24': { version: '', dirty: true, editSeq: 4 } },
+      recent: [],
     });
   });
 
   test('broken data is not used', () => {
     for (const bad of [null, 'x', 7, {}, { days: 'x' }, { days: { '2026-11-23': null } }]) assert.equal(readSavedState(bad), null);
+  });
+});
+
+describe('week window', () => {
+  const today = new Date(2026, 11, 4); // Friday; window 2026-10-05 … 2026-12-07 (weeks)
+  const pushed = (s, date, v) => onPushed(markDirty(s, [date]), date, s.days[date] ? s.days[date].editSeq + 1 : 1, v);
+
+  test('window: 8 weeks back to the next week', () => {
+    assert.ok(inWindow('2026-10-05', today));
+    assert.ok(inWindow('2026-12-07', today));
+    assert.ok(!inWindow('2026-09-28', today));
+    assert.ok(!inWindow('2026-12-14', today));
+  });
+
+  test('opened weeks outside the window: most recent first, no duplicates, capped', () => {
+    let s = emptySyncState('u1');
+    assert.equal(openedWeek(s, '2026-11-30', today), s, 'inside the window: not recorded');
+    s = openedWeek(s, '2026-03-02', today);
+    s = openedWeek(s, '2026-12-21', today); // a later week counts too
+    s = openedWeek(s, '2026-03-02', today);
+    assert.deepEqual(s.recent, ['2026-03-02', '2026-12-21']);
+    for (let i = 0; i < 30; i++) s = openedWeek(s, dateKey('2025-01-06', i * 7), today);
+    assert.equal(s.recent.length, RECENT_WEEKS);
+    assert.equal(s.recent[0], dateKey('2025-01-06', 29 * 7));
+  });
+
+  test('a week is on the device inside the window or once downloaded (even empty)', () => {
+    const db = setDays(emptyDb(), [], ['2026-03-02']);
+    assert.ok(weekOnDevice(db, '2026-11-02', today), 'window, even without entries');
+    assert.ok(weekOnDevice(db, '2026-03-02', today), 'downloaded, empty on the server');
+    assert.ok(!weekOnDevice(db, '2026-03-09', today));
+    assert.deepEqual(weekRange('2026-12-28'), { from: '2026-12-28', to: '2027-01-03' });
+  });
+
+  test('keeps the window, opened weeks, unsent days and the last training week before each', () => {
+    const db = dbWith({
+      '2026-01-07': [ex('Opened prev')], // last training before the opened week
+      '2026-02-04': [], // emptied day, not a training
+      '2026-02-11': [ex('Opened')],
+      '2026-05-06': [ex('Unsent')],
+      '2026-06-03': [ex('Old')],
+      '2026-08-05': [ex('Last before window')],
+      '2026-08-12': [],
+      '2026-10-07': [ex('In window')],
+    });
+    let s = emptySyncState('u1');
+    for (const date of ['2026-01-07', '2026-02-04', '2026-02-11', '2026-06-03', '2026-08-05', '2026-08-12', '2026-10-07']) {
+      s = pushed(s, date, `v-${date}`);
+    }
+    s = markDirty(s, ['2026-05-06']);
+    s = openedWeek(s, '2026-02-09', today);
+
+    assert.deepEqual([...keepWeeks(s, db, today)].filter((w) => w in db.weeks).sort(), [
+      '2026-01-05',
+      '2026-02-09',
+      '2026-05-04',
+      '2026-08-03',
+      '2026-10-05',
+    ]);
+    const drop = weeksToDrop(s, db, today);
+    assert.deepEqual(drop, ['2026-02-02', '2026-06-01', '2026-08-10']);
+
+    const after = forgetWeeks(s, drop);
+    assert.deepEqual(Object.keys(after.days).sort(), ['2026-01-07', '2026-02-11', '2026-05-06', '2026-08-05', '2026-10-07']);
+    assert.deepEqual(after.recent, ['2026-02-09']);
+    const left = withoutWeeks(db, drop);
+    assert.deepEqual(Object.keys(left.weeks).sort(), ['2026-01-05', '2026-02-09', '2026-05-04', '2026-08-03', '2026-10-05']);
+    assert.ok(!weekOnDevice(left, '2026-06-01', today), 'dropped week is downloaded again when opened');
+  });
+
+  test('a day in conflict keeps its week; once sent, the week can go', () => {
+    const db = dbWith({ '2026-04-01': [ex('Mine')], '2026-08-05': [ex('Later')] }); // 2026-04-01 is not the last training
+    let s = onPushConflict(markDirty(emptySyncState('u1'), ['2026-04-01']), '2026-04-01', 1, { date: '2026-04-01', version: 'v2', schema: 2, data: [ex('Theirs')] }, [ex('Mine')]);
+    assert.deepEqual(weeksToDrop(s, db, today), []);
+    s = onPushed(resolveConflict(s, '2026-04-01', 'mine'), '2026-04-01', 1, 'v3');
+    assert.deepEqual(weeksToDrop(s, db, today), ['2026-03-30']);
+  });
+
+  test('an edit after the week was dropped keeps its unsent day', () => {
+    let s = pushed(emptySyncState('u1'), '2026-04-01', 'v1');
+    s = markDirty(s, ['2026-04-02']);
+    const after = forgetWeeks(s, ['2026-03-30']);
+    assert.deepEqual(Object.keys(after.days), ['2026-04-02']);
   });
 });

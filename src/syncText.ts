@@ -1,5 +1,5 @@
 // User-facing (Polish) sync status texts. Pure, tested with node --test (src/syncText.test.mjs).
-import type { SyncStatus } from './sync.ts';
+import type { SyncStatus, WeekLoad } from './sync.ts';
 
 /** Polish noun form for a count: 1 zmiana, 2–4 zmiany, 5+ zmian (12–14 zmian, 22 zmiany). */
 export const plural = (n: number, one: string, few: string, many: string) => {
@@ -69,3 +69,20 @@ export const loginLossWarning = (n: number, other: { email: string | null } | nu
 
 /** Bar over the journal when the session expired: "Sesja wygasła · 2 zmiany czekają". */
 export const expiredLabel = (pending: number) => (pending > 0 ? `Sesja wygasła · ${waitingChanges(pending)}` : 'Sesja wygasła');
+
+/**
+ * Shown instead of a week outside the window that is not on the device yet, with its button
+ * ('retry' = sync again, 'login' = open the account sheet, null = none while downloading).
+ */
+export const weekMissingText = (w: WeekLoad['state'] | undefined): { text: string; action: 'retry' | 'login' | null } => {
+  switch (w) {
+    case 'offline':
+      return { text: 'Brak połączenia. Tego tygodnia nie ma na urządzeniu, pojawi się, gdy wróci sieć.', action: 'retry' };
+    case 'error':
+      return { text: 'Nie udało się pobrać tygodnia z serwera.', action: 'retry' };
+    case 'no-session':
+      return { text: 'Zaloguj się ponownie, żeby zobaczyć ten tydzień.', action: 'login' };
+    default:
+      return { text: 'Pobieram tydzień z serwera…', action: null };
+  }
+};

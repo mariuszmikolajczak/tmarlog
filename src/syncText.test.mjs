@@ -58,3 +58,12 @@ test('expired session bar', () => {
   assert.equal(expiredLabel(0), 'Sesja wygasła');
   assert.equal(expiredLabel(2), 'Sesja wygasła · 2 zmiany czekają');
 });
+
+test('week not on the device: download state with its action', async () => {
+  const { weekMissingText } = await import('./syncText.ts');
+  assert.deepEqual(weekMissingText('loading'), { text: 'Pobieram tydzień z serwera…', action: null });
+  assert.equal(weekMissingText(undefined).action, null);
+  assert.equal(weekMissingText('offline').action, 'retry');
+  assert.equal(weekMissingText('error').action, 'retry');
+  assert.equal(weekMissingText('no-session').action, 'login');
+});

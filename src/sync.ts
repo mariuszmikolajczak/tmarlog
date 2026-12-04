@@ -17,24 +17,31 @@ import {
   countPending,
   dayData,
   emptySyncState,
+  forgetWeeks,
+  inWindow,
   lostOnLogin,
   markDirty,
   onMissing,
   onPushConflict,
   onPushed,
+  openedWeek,
   pendingDates,
   pullRange,
   pullVersions,
   readSavedState,
   resolveConflict,
   retryDelay,
+  weekRange,
+  weeksToDrop,
 } from './syncLogic';
 
 /**
  * Automatic sync with the server: local edits go up, other devices' edits to recent weeks come
- * down (pullRange). Runs on start / login, when the app returns to the foreground (at most every 30 s), 3 s after an
- * edit, when the network comes back, and retries with a growing delay while offline. Push first,
- * then pull.
+ * down (pullRange). Runs on start / login, when the app returns to the foreground (at most every
+ * 30 s), 3 s after an edit, when the network comes back, when the user opens a week outside the
+ * window (downloaded then), and retries with a growing delay while offline. Push first, then pull.
+ * The device keeps only the window and recently opened weeks (keepWeeks); older ones are dropped
+ * after each sync and downloaded again when opened.
  *
  * One engine per app (module state), like the `pb` client; useSync connects it to the DB.
  */
@@ -68,11 +75,24 @@ export type SyncStatus = {
   account: { id: string; email: string | null } | null;
   /** With 'confirm-login': days the new login would delete. */
   loginLoss: number;
+  /** Download of the opened week outside the window (null: inside the window). */
+  week: WeekLoad | null;
 };
+
+/**
+ * - loading: downloading,
+ * - ready: downloaded (shown from the device even before that, if it has the week),
+ * - offline / error: download failed; retried with the sync,
+ * - no-session: can't download without logging in again.
+ */
+export type WeekLoad = { week: string; state: 'loading' | 'ready' | 'offline' | 'error' | 'no-session' };
 
 type Host = {
   getDb: () => Db | null;
-  applyRemote: (days: { date: string; exercises: Exercise[] }[]) => Promise<void>;
+  /** Writes downloaded days; `loadedWeeks` are marked as on the device even if empty. Resolves once saved. */
+  applyRemote: (days: { date: string; exercises: Exercise[] }[], loadedWeeks?: string[]) => Promise<void>;
+  /** Removes weeks from the device's journal now; saves it once `after` resolves. */
+  dropWeeks: (weeks: string[], after: Promise<void>) => void;
   /** Clears the journal and this app's stored data, except the session (another account logs in). */
   reset: () => Promise<void>;
 };
@@ -114,7 +134,8 @@ function setState(next: SyncState) {
 let phase: SyncPhase = 'off';
 let lastSync: number | null = null;
 let loginLoss = 0;
-let status: SyncStatus = { phase, pending: 0, conflicts: 0, lastSync, ready: false, account: null, loginLoss };
+let weekLoad: WeekLoad | null = null;
+let status: SyncStatus = { phase, pending: 0, conflicts: 0, lastSync, ready: false, account: null, loginLoss, week: null };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -126,12 +147,18 @@ function emit() {
     ready: loaded,
     account: state.userId ? { id: state.userId, email: state.email } : null,
     loginLoss,
+    week: weekLoad,
   };
   listeners.forEach((l) => l());
 }
 
 function setPhase(p: SyncPhase) {
   phase = p;
+  emit();
+}
+
+function setWeekLoad(w: WeekLoad | null) {
+  weekLoad = w;
   emit();
 }
 
@@ -155,6 +182,8 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 let running = false;
 let again = false;
 let attempt = 0; // consecutive failures, for the retry delay
+/** Week outside the window to download with the next sync (the one the user opened). */
+let wantedWeek: string | null = null;
 
 /** Called by storage for every local edit (also while the session is expired: uploaded after login). */
 export function markLocalChange(dates: string[]) {
@@ -190,12 +219,32 @@ function setUser(id: string | null, email: string | null) {
   loginConfirmed = false;
   loginLoss = 0;
   if (id) {
+    if (weekLoad && weekLoad.state !== 'ready') weekLoad = { ...weekLoad, state: 'loading' };
     schedule(0);
   } else {
     if (timer) clearTimeout(timer);
     timer = null;
+    if (weekLoad && weekLoad.state !== 'ready') weekLoad = { ...weekLoad, state: 'no-session' };
     setPhase('off');
   }
+}
+
+/**
+ * The user switched to `week`. Outside the window it is downloaded with a sync right away, also
+ * when the device has it (another device may have changed it), and stays on the device as one of
+ * the recently opened weeks.
+ */
+export function openWeek(week: string) {
+  const today = new Date();
+  if (inWindow(week, today)) {
+    wantedWeek = null;
+    if (weekLoad) setWeekLoad(null);
+    return;
+  }
+  if (loaded) setState(openedWeek(state, week, today));
+  wantedWeek = week;
+  setWeekLoad({ week, state: userId ? 'loading' : 'no-session' });
+  if (userId) syncNow();
 }
 
 const LOGOUT_SYNC_TIMEOUT = 10_000;
@@ -225,6 +274,8 @@ export async function stopAndForgetSync() {
   state = emptySyncState();
   queuedDates = [];
   lastSync = null;
+  wantedWeek = null;
+  weekLoad = null;
   emit();
   await saving;
 }
@@ -313,6 +364,8 @@ async function run() {
     }
     await push(check);
     await pull(check);
+    if (wantedWeek) await pullWeek(check, wantedWeek);
+    dropOldWeeks(check());
     attempt = 0;
     lastSync = Date.now();
     setPhase('idle');
@@ -320,11 +373,13 @@ async function run() {
     if (e instanceof Stale) {
       // A newer run for the current account is (or will be) scheduled by setUser.
     } else if (e instanceof SchemaTooNewError) {
+      weekFailed('error');
       setPhase('update-app');
     } else if (e instanceof ClientResponseError && e.status === 401) {
       pb.authStore.clear(); // session no longer valid: log in again
     } else {
       attempt++;
+      weekFailed(isOffline(e) ? 'offline' : 'error');
       setPhase(isOffline(e) ? 'offline' : 'error');
       schedule(retryDelay(attempt));
     }
@@ -335,6 +390,11 @@ async function run() {
       if (userId && phase !== 'offline' && phase !== 'error') schedule(0);
     }
   }
+}
+
+/** The opened week could not be downloaded (shown only while the device doesn't have it yet). */
+function weekFailed(state: 'offline' | 'error') {
+  if (weekLoad && weekLoad.state === 'loading') weekLoad = { ...weekLoad, state };
 }
 
 const isOffline = (e: unknown) => e instanceof ClientResponseError && e.status === 0;
@@ -374,7 +434,20 @@ async function push(check: () => Host) {
  * Days the server no longer has are queued for upload and sent right away.
  */
 async function pull(check: () => Host) {
-  const { from, to } = pullRange(new Date());
+  await pullDates(check, pullRange(new Date()));
+}
+
+/**
+ * Downloads a week outside the window (plus the last week with training before it, which the
+ * server adds for the "last time" hints). It is then on the device even if empty.
+ */
+async function pullWeek(check: () => Host, week: string) {
+  await pullDates(check, weekRange(week), [week]);
+  if (wantedWeek === week) wantedWeek = null;
+  if (weekLoad?.week === week) setWeekLoad({ week, state: 'ready' });
+}
+
+async function pullDates(check: () => Host, { from, to }: { from: string; to: string }, loadedWeeks: string[] = []) {
   const res = await pb.send<{ days: ServerDay[]; missing: string[] }>('/api/sync/pull', {
     method: 'POST',
     body: { from, to, versions: pullVersions(state, check().getDb()!, from, to) },
@@ -382,29 +455,44 @@ async function pull(check: () => Host) {
   const h = check();
   const { state: next, writes } = applyPulled(state, res.days, (date) => dayData(h.getDb()!, date));
   // DB and sync state change in the same tick, so no edit can slip in between.
-  dbSaved = h.applyRemote(writes);
+  dbSaved = h.applyRemote(writes, loadedWeeks);
   setState(onMissing(next, res.missing ?? []));
   if (res.missing?.length) await push(check);
 }
 
 /**
+ * Drops weeks the device no longer keeps (keepWeeks). Their versions are forgotten and saved
+ * first: a crash in between leaves days without a version, which the next download replaces,
+ * never a version over days that are gone.
+ */
+function dropOldWeeks(h: Host) {
+  const db = h.getDb();
+  if (!db) return;
+  const weeks = weeksToDrop(state, db, new Date());
+  if (weeks.length === 0) return;
+  setState(forgetWeeks(state, weeks));
+  h.dropWeeks(weeks, saving);
+}
+
+/**
  * Connects the sync engine to the app's DB and the logged-in account.
- * Pass storage's stable getDb / applyRemote / clearAll (as reset, keeping the session), and the
+ * Pass storage's stable getDb / applyRemote / dropWeeks / clearForLogin (as reset), and the
  * logged-in user (null without a valid session).
  */
 export function useSync(
   getDb: Host['getDb'],
   applyRemote: Host['applyRemote'],
+  dropWeeks: Host['dropWeeks'],
   reset: Host['reset'],
   ready: boolean,
   user: { id: string; email: string } | null,
 ) {
   useEffect(() => {
-    host = { getDb, applyRemote, reset };
+    host = { getDb, applyRemote, dropWeeks, reset };
     return () => {
       host = null;
     };
-  }, [getDb, applyRemote, reset]);
+  }, [getDb, applyRemote, dropWeeks, reset]);
 
   const id = user?.id ?? null;
   const email = user?.email ?? null;
