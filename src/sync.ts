@@ -3,6 +3,7 @@ import { ClientResponseError } from 'pocketbase';
 import { useEffect, useSyncExternalStore } from 'react';
 import { AppState, Platform } from 'react-native';
 import { pb } from './api';
+import { BackupDay, ImportCounts, backupFile } from './backup';
 import { DAY_SCHEMA, Db, Exercise } from './model';
 import {
   ConflictChoice,
@@ -325,6 +326,37 @@ export function confirmLogin() {
   if (phase !== 'confirm-login') return;
   loginConfirmed = true;
   syncNow();
+}
+
+// ---- Backup (account panel) ---------------------------------------------------------
+
+/**
+ * The backup file's content: the account's whole journal from the server, plus this device's
+ * unsent days. Offline: only the weeks on this device (`fromServer` false). Throws on other errors.
+ */
+export async function exportBackup(): Promise<{ db: Db; fromServer: boolean }> {
+  const db = host?.getDb();
+  if (!db) throw new Error('no journal');
+  const unsent = Object.keys(state.days)
+    .filter((date) => state.days[date].dirty)
+    .map((date) => ({ date, exercises: dayData(db, date) }));
+  try {
+    const res = await pb.send<{ days: ServerDay[] }>('/api/sync/export', { method: 'GET' });
+    return { db: backupFile(res.days, unsent), fromServer: true };
+  } catch (e) {
+    if (isOffline(e)) return { db, fromServer: false };
+    throw e;
+  }
+}
+
+/**
+ * Writes a backup's days to the server (one transaction: all or nothing). `dryRun` only counts.
+ * After a real import this device syncs, so it gets the imported days of the window.
+ */
+export async function importBackup(days: BackupDay[], overwrite: boolean, dryRun: boolean): Promise<ImportCounts> {
+  const res = await pb.send<ImportCounts>('/api/sync/import', { method: 'POST', body: { overwrite, dryRun, days } });
+  if (!dryRun) syncNow();
+  return res;
 }
 
 /** The account changed (logout / other login) while a request was in flight: drop its result. */
