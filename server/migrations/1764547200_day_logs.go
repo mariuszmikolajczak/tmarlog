@@ -45,12 +45,15 @@ func init() {
 			},
 			&core.JSONField{Name: "data", MaxSize: MaxDayBytes},
 			&core.NumberField{Name: "schema", OnlyInt: true},
-			&core.NumberField{Name: "rev", OnlyInt: true},
+			// Random id of the day's current content, new on every write (see server/sync.go).
+			// Clients send it back to prove which version they edited, and compare it to find
+			// changed days. Random, not a counter: after a backup restore no id comes back with
+			// different content.
+			&core.TextField{Name: "version", Max: 32},
 			&core.AutodateField{Name: "created", OnCreate: true},
 			&core.AutodateField{Name: "updated", OnCreate: true, OnUpdate: true},
 		)
 		c.AddIndex("idx_day_logs_user_date", true, "user_id, date", "")
-		c.AddIndex("idx_day_logs_user_updated", false, "user_id, updated", "")
 
 		return app.Save(c)
 	}, func(app core.App) error {

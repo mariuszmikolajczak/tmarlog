@@ -20,16 +20,20 @@ import {
   forUser,
   needsMerge,
   markDirty,
+  onMissing,
   onPushConflict,
   onPushed,
   pendingDates,
+  pullRange,
+  pullVersions,
+  readSavedState,
   resolveConflict,
   retryDelay,
 } from './syncLogic';
 
 /**
- * Automatic sync with the server: local edits go up, other devices' edits come down.
- * Runs on start / login, when the app returns to the foreground (at most every 30 s), 3 s after an
+ * Automatic sync with the server: local edits go up, other devices' edits to recent weeks come
+ * down (pullRange). Runs on start / login, when the app returns to the foreground (at most every 30 s), 3 s after an
  * edit, when the network comes back, and retries with a growing delay while offline. Push first,
  * then pull.
  *
@@ -75,8 +79,7 @@ let loaded = false;
 
 const loading = AsyncStorage.getItem(SYNC_KEY)
   .then((raw) => {
-    const saved = raw ? JSON.parse(raw) : null;
-    if (saved && typeof saved.days === 'object' && typeof saved.cursor === 'string') state = saved;
+    state = readSavedState(raw ? JSON.parse(raw) : null) ?? state;
   })
   .catch(() => {})
   .finally(() => {
@@ -91,7 +94,7 @@ let dbSaved: Promise<void> = Promise.resolve();
 
 function setState(next: SyncState) {
   state = next;
-  // Revisions are recorded only once the days they describe are saved (see pull),
+  // Versions are recorded only once the days they describe are saved (see pull),
   // so a crash can never leave "up to date" metadata over missing local data.
   const snapshot = JSON.stringify(state);
   const after = dbSaved;
@@ -233,7 +236,7 @@ export async function chooseVersion(date: string, choice: ConflictChoice): Promi
   );
 
   const now = h.getDb();
-  if (host !== h || !now || state.days[date]?.conflict?.rev !== conflict.rev || dayData(now, date) !== local) return false;
+  if (host !== h || !now || state.days[date]?.conflict?.version !== conflict.version || dayData(now, date) !== local) return false;
   // DB and sync state change in the same tick (see pull).
   if (choice === 'server') dbSaved = h.applyRemote([{ date, exercises: conflict.data }]);
   setState(resolveConflict(state, date, choice));
@@ -303,12 +306,12 @@ async function push(check: () => Host) {
     const data = dayData(check().getDb()!, date);
     const sentSeq = m.editSeq;
     try {
-      const res = await pb.send<{ rev: number }>(`/api/sync/days/${date}`, {
+      const res = await pb.send<{ version: string }>(`/api/sync/days/${date}`, {
         method: 'PUT',
-        body: { baseRev: m.rev, schema: DAY_SCHEMA, data },
+        body: { baseVersion: m.version, schema: DAY_SCHEMA, data },
       });
       check();
-      setState(onPushed(state, date, sentSeq, res.rev));
+      setState(onPushed(state, date, sentSeq, res.version));
     } catch (e) {
       if (e instanceof Stale || !(e instanceof ClientResponseError)) throw e;
       if (e.status === 409) {
@@ -325,19 +328,22 @@ async function push(check: () => Host) {
   if (rejected) throw rejected;
 }
 
-/** Downloads changes since the cursor, page by page, into the local DB. */
+/**
+ * Downloads the recent weeks' days that differ from this device's versions into the local DB.
+ * Days the server no longer has are queued for upload and sent right away.
+ */
 async function pull(check: () => Host) {
-  for (;;) {
-    const res = await pb.send<{ days: ServerDay[]; cursor: string; more: boolean }>('/api/sync/changes', {
-      query: { since: state.cursor },
-    });
-    const h = check();
-    const { state: next, writes } = applyPulled(state, res.days, (date) => dayData(h.getDb()!, date));
-    // DB and sync state change in the same tick, so no edit can slip in between.
-    dbSaved = h.applyRemote(writes);
-    setState({ ...next, cursor: res.cursor || next.cursor });
-    if (!res.more) return;
-  }
+  const { from, to } = pullRange(new Date());
+  const res = await pb.send<{ days: ServerDay[]; missing: string[] }>('/api/sync/pull', {
+    method: 'POST',
+    body: { from, to, versions: pullVersions(state, check().getDb()!, from, to) },
+  });
+  const h = check();
+  const { state: next, writes } = applyPulled(state, res.days, (date) => dayData(h.getDb()!, date));
+  // DB and sync state change in the same tick, so no edit can slip in between.
+  dbSaved = h.applyRemote(writes);
+  setState(onMissing(next, res.missing ?? []));
+  if (res.missing?.length) await push(check);
 }
 
 /**

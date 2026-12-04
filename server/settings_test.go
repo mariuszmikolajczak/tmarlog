@@ -22,6 +22,14 @@ func TestProductionSettings(t *testing.T) {
 	if s.Backups.Cron != "0 3 * * *" || s.Backups.CronMaxKeep != 7 {
 		t.Errorf("backups = %q keep %d, want daily at 03:00, keep 7", s.Backups.Cron, s.Backups.CronMaxKeep)
 	}
+
+	users, err := app.FindCollectionByNameOrId("users")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := users.AuthToken.Duration; d != 30*24*60*60 {
+		t.Errorf("login lasts %d s, want 30 days", d)
+	}
 }
 
 // The reset email links to the app's reset page (the dashboard at /_/ is not public),
