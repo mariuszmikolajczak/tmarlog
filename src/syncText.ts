@@ -52,3 +52,20 @@ export const syncDetail = (s: SyncStatus): string | null => {
 /** Logout warning: "2 zmienione dni nie zostały wysłane. Wylogowanie je usunie." */
 export const unsentWarning = (n: number) =>
   `${n} ${plural(n, 'zmieniony dzień nie został wysłany', 'zmienione dni nie zostały wysłane', 'zmienionych dni nie zostało wysłanych')}. Wylogowanie ${n === 1 ? 'go' : 'je'} usunie.`;
+
+/**
+ * Before a login that deletes the journal on the device (sync phase 'confirm-login').
+ * `other`: the account the journal belongs to (null = kept without logging in).
+ */
+export const loginLossWarning = (n: number, other: { email: string | null } | null) =>
+  other
+    ? `Dziennik na tym urządzeniu należy do konta ${other.email ?? 'innego użytkownika'}: ${n} ${plural(
+        n,
+        'zmieniony dzień nie został wysłany',
+        'zmienione dni nie zostały wysłane',
+        'zmienionych dni nie zostało wysłanych',
+      )} na serwer. Zalogowanie na to konto ${n === 1 ? 'go' : 'je'} usunie.`
+    : `Na tym urządzeniu jest dziennik zapisany bez logowania: ${n} ${plural(n, 'dzień', 'dni', 'dni')} z ćwiczeniami. Zalogowanie usunie go z tego urządzenia i pobierze dziennik Twojego konta z serwera.`;
+
+/** Bar over the journal when the session expired: "Sesja wygasła · 2 zmiany czekają". */
+export const expiredLabel = (pending: number) => (pending > 0 ? `Sesja wygasła · ${waitingChanges(pending)}` : 'Sesja wygasła');

@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { AuthUser, login, loginErrorMessage, requestPasswordReset, resetErrorMessage } from './api';
-import { SyncStatus, syncBeforeLogout, syncNow } from './sync';
-import { clock, syncDetail, unsentWarning, waitingChanges } from './syncText';
+import { AuthUser, login, loginErrorMessage, logout, requestPasswordReset, resetErrorMessage } from './api';
+import { SyncStatus, confirmLogin, syncBeforeLogout, syncNow } from './sync';
+import { clock, loginLossWarning, syncDetail, unsentWarning, waitingChanges } from './syncText';
 import { C } from './theme';
 
 type Props = {
+  /** null: the session expired (the journal stays usable): log in again. */
   user: AuthUser | null;
   sync: SyncStatus;
   onClose: () => void;
@@ -15,7 +16,7 @@ type Props = {
   onLogout: () => Promise<void>;
 };
 
-/** Account panel: password login, or who is logged in + logout. Rendered only while open. */
+/** Account panel: who is logged in + logout, or logging in again. Rendered only while open. */
 export function AccountSheet({ user, sync, onClose, onResolveConflicts, onLogout }: Props) {
   return (
     <Modal transparent animationType="fade" onRequestClose={onClose}>
@@ -24,15 +25,70 @@ export function AccountSheet({ user, sync, onClose, onResolveConflicts, onLogout
         <Pressable style={s.sheet} onPress={() => {}}>
           {user ? (
             <LoggedIn user={user} sync={sync} onClose={onClose} onResolveConflicts={onResolveConflicts} onLogout={onLogout} />
-          ) : <LoginForm onDone={onClose} onCancel={onClose} />}
+          ) : (
+            <LoginForm
+              intro="Sesja wygasła. Zaloguj się ponownie, żeby wysłać zmiany i dalej synchronizować. Do tego czasu dziennik działa na tym urządzeniu."
+              initialEmail={sync.account?.email ?? ''}
+              onDone={onClose}
+              onCancel={onClose}
+            />
+          )}
         </Pressable>
       </Pressable>
     </Modal>
   );
 }
 
-function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
-  const [email, setEmail] = useState('');
+/** Without an account on the device: the app shows only this. */
+export function LoginScreen() {
+  return (
+    <View style={s.screen}>
+      <Text style={s.brand}>tmarlog</Text>
+      <View style={s.sheet}>
+        <LoginForm intro="Zaloguj się, żeby korzystać z dziennika. Jest zapisany na serwerze i działa na wszystkich Twoich urządzeniach, także bez sieci." />
+      </View>
+    </View>
+  );
+}
+
+/**
+ * The account just logged in would delete a journal that exists only on this device (sync phase
+ * 'confirm-login'). Cancel logs out again, leaving the device as it was.
+ */
+export function LoginConfirm({ user, sync }: { user: AuthUser; sync: SyncStatus }) {
+  return (
+    <View style={s.screen}>
+      <View style={s.sheet}>
+        <Text style={s.title}>Zalogować na {user.email}?</Text>
+        <Text style={[s.text, s.warn]} accessibilityRole="alert">
+          {loginLossWarning(sync.loginLoss, sync.account)}
+        </Text>
+        <View style={s.actions}>
+          <Pressable onPress={logout} style={s.btnGhost}>
+            <Text style={s.btnGhostText}>Anuluj</Text>
+          </Pressable>
+          <Pressable onPress={confirmLogin} style={s.btnDanger}>
+            <Text style={s.btnDangerText}>Usuń i zaloguj</Text>
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function LoginForm({
+  intro,
+  initialEmail = '',
+  onDone,
+  onCancel,
+}: {
+  intro: string;
+  initialEmail?: string;
+  onDone?: () => void;
+  /** Omitted on the login screen: there is nothing to go back to. */
+  onCancel?: () => void;
+}) {
+  const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +102,7 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
     setInfo(null);
     try {
       await login(email, password);
-      onDone();
+      onDone?.();
     } catch (e) {
       setError(loginErrorMessage(e));
       setBusy(false);
@@ -75,7 +131,7 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
   return (
     <>
       <Text style={s.title}>Zaloguj się</Text>
-      <Text style={s.text}>Po zalogowaniu dziennik będzie synchronizowany między Twoimi urządzeniami.</Text>
+      <Text style={s.text}>{intro}</Text>
 
       <TextInput
         value={email}
@@ -113,9 +169,11 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
       {info && <Text style={s.text}>{info}</Text>}
 
       <View style={s.actions}>
-        <Pressable onPress={onCancel} style={s.btnGhost}>
-          <Text style={s.btnGhostText}>Anuluj</Text>
-        </Pressable>
+        {onCancel && (
+          <Pressable onPress={onCancel} style={s.btnGhost}>
+            <Text style={s.btnGhostText}>Anuluj</Text>
+          </Pressable>
+        )}
         <Pressable onPress={submit} disabled={!canSubmit} style={[s.btn, !canSubmit && s.btnDisabled]}>
           {busy ? <ActivityIndicator color={C.accentText} /> : <Text style={s.btnText}>Zaloguj</Text>}
         </Pressable>
@@ -236,6 +294,8 @@ function LoggedIn({
 }
 
 const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: C.bg, justifyContent: 'center', padding: 16, gap: 20 },
+  brand: { color: C.text, fontSize: 28, fontWeight: '800', textAlign: 'center' },
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.6)',

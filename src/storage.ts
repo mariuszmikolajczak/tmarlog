@@ -91,19 +91,24 @@ export function useDb(onLocalChange?: (dates: string[]) => void) {
   const getDb = useCallback(() => dbRef.current, []);
 
   /**
-   * Logout: removes every key of this app (journal, sync state, backups, conflict copies,
-   * unreadable-data copies, the pre-rename key and the session) and starts from an empty journal.
-   * Stop sync first (stopAndForgetSync), so it cannot write its state back afterwards.
+   * Removes every key of this app (journal, sync state, conflict copies, unreadable-data copies,
+   * the pre-rename key and, unless kept, the session) and starts from an empty journal.
    */
-  const clearAll = useCallback(async () => {
+  const wipe = useCallback(async (keepSession: boolean) => {
     if (timer.current) clearTimeout(timer.current); // a pending save would bring the old journal back
     timer.current = null;
     const empty = emptyDb();
     dbRef.current = empty;
     setDb(empty);
-    const keys = (await AsyncStorage.getAllKeys()).filter(isAppKey);
+    const keys = (await AsyncStorage.getAllKeys()).filter((k) => isAppKey(k) && !(keepSession && k === 'pb_auth'));
     await AsyncStorage.multiRemove(keys);
   }, []);
 
-  return { db, update, replace, applyRemote, getDb, clearAll };
+  /** Logout. Stop sync first (stopAndForgetSync), so it cannot write its state back afterwards. */
+  const clearAll = useCallback(() => wipe(false), [wipe]);
+
+  /** Another account logged in: its journal comes from the server (sync's reset). */
+  const clearForLogin = useCallback(() => wipe(true), [wipe]);
+
+  return { db, update, replace, applyRemote, getDb, clearAll, clearForLogin };
 }

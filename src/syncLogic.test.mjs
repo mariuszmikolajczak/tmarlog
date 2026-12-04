@@ -12,7 +12,7 @@ import {
   changedDates,
   countPending,
   emptySyncState,
-  forUser,
+  lostOnLogin,
   markDirty,
   onMissing,
   onPushConflict,
@@ -156,54 +156,25 @@ describe('applyPulled', () => {
   });
 });
 
-describe('forUser', () => {
-  test('same account keeps state; another account starts over and queues every local day', () => {
-    const db = dbWith({ '2026-11-23': [ex('A')], '2026-11-24': [] });
-    const mine = onPushed(markDirty(emptySyncState('u1'), ['2026-11-23']), '2026-11-23', 1, 'v3');
-    assert.equal(forUser(mine, 'u1', db), mine);
+describe('lostOnLogin', () => {
+  const db = dbWith({ '2026-11-23': [ex('A')], '2026-11-24': [], '2026-11-25': [ex('B')] });
 
-    const cleared = markDirty(emptySyncState(null), ['2026-11-25']); // emptied while logged out
-    const s = forUser(cleared, 'u2', db);
-    assert.equal(s.userId, 'u2');
-    assert.deepEqual(pendingDates(s), ['2026-11-23'], 'empty days never go up: login clears nothing on the server');
-    assert.ok(Object.values(s.days).every((m) => m.version === ''));
+  test('same account loses nothing', () => {
+    const mine = markDirty(emptySyncState('u1'), ['2026-11-23']);
+    assert.equal(lostOnLogin(mine, 'u1', db), 0);
   });
 
-  test('login merge: device-only up, server-only down, same = no-op, different = conflict', () => {
-    const local = dbWith({
-      '2026-11-02': [ex('Device only')],
-      '2026-11-09': [ex('Same')],
-      '2026-11-16': [ex('Mine')],
-      '2026-11-17': [], // emptied day: not a reason to touch the server
-    });
-    const server = {
-      '2026-11-09': { date: '2026-11-09', version: 'v2', schema: 2, data: [ex('Same')] },
-      '2026-11-16': { date: '2026-11-16', version: 'v5', schema: 2, data: [ex('Theirs')] },
-      '2026-11-17': { date: '2026-11-17', version: 'v1', schema: 2, data: [ex('Kept')] },
-      '2026-11-23': { date: '2026-11-23', version: 'v1', schema: 2, data: [ex('Server only')] },
-    };
-    const dayOf = (date) => {
-      const { week, day } = fromDateKey(date);
-      return local.weeks[week]?.days[day] ?? [];
-    };
+  test("another account: its unsent days (conflicts included)", () => {
+    let other = onPushed(markDirty(emptySyncState('u1'), ['2026-11-23']), '2026-11-23', 1, 'v1');
+    assert.equal(lostOnLogin(other, 'u2', db), 0, 'everything is on the server');
+    other = markDirty(other, ['2026-11-23', '2026-11-25']);
+    other = onPushConflict(other, '2026-11-25', 1, { date: '2026-11-25', version: 'v2', schema: 2, data: [ex('C')] }, [ex('B')]);
+    assert.equal(lostOnLogin(other, 'u2', db), 2);
+  });
 
-    let s = forUser(emptySyncState(null), 'u1', local);
-    const pushed = [];
-    for (const date of pendingDates(s)) {
-      const seq = s.days[date].editSeq;
-      if (server[date]) s = onPushConflict(s, date, seq, server[date], dayOf(date));
-      else {
-        pushed.push(date);
-        s = onPushed(s, date, seq, 'new');
-      }
-    }
-    const { state, writes } = applyPulled(s, [...Object.values(server), { date: '2026-11-02', version: 'new', schema: 2, data: [ex('Device only')] }], dayOf);
-
-    assert.deepEqual(pushed, ['2026-11-02']);
-    assert.deepEqual(writes.map((w) => [w.date, w.exercises[0].name]), [['2026-11-17', 'Kept'], ['2026-11-23', 'Server only']]);
-    assert.deepEqual(state.days['2026-11-09'], { version: 'v2', dirty: false, editSeq: 1 });
-    assert.deepEqual(state.days['2026-11-16'].conflict, { version: 'v5', data: [ex('Theirs')] });
-    assert.deepEqual(Object.keys(state.days).filter((d) => state.days[d].dirty), ['2026-11-16']);
+  test('a journal kept without logging in: every day with exercises', () => {
+    assert.equal(lostOnLogin(emptySyncState(), 'u1', db), 2);
+    assert.equal(lostOnLogin(emptySyncState(), 'u1', emptyDb()), 0);
   });
 });
 
@@ -284,12 +255,25 @@ describe('pull', () => {
 
 describe('saved sync state', () => {
   test('current state loads as is', () => {
-    const saved = { userId: 'u1', days: { '2026-11-23': { version: 'v1', dirty: false, editSeq: 0 } } };
+    const saved = { userId: 'u1', email: 'a@example.com', days: { '2026-11-23': { version: 'v1', dirty: false, editSeq: 0 } } };
     assert.deepEqual(readSavedState(saved), saved);
+    assert.equal(readSavedState({ userId: 'u1', days: {} }).email, null, 'saved before the e-mail was kept');
   });
 
-  test('state from before versions (rev + cursor) and broken data are not used', () => {
-    const old = { userId: 'u1', cursor: '2026-12-01 22:00:45.081Z', days: { '2026-11-23': { rev: 3, dirty: false, editSeq: 0 } } };
-    for (const bad of [old, null, 'x', 7, {}, { days: 'x' }]) assert.equal(readSavedState(bad), null);
+  test('state from before versions keeps the account and unsent edits', () => {
+    const old = {
+      userId: 'u1',
+      cursor: '2026-12-01 22:00:45.081Z',
+      days: { '2026-11-23': { rev: 3, dirty: false, editSeq: 0 }, '2026-11-24': { rev: 1, dirty: true, editSeq: 4 } },
+    };
+    assert.deepEqual(readSavedState(old), {
+      userId: 'u1',
+      email: null,
+      days: { '2026-11-24': { version: '', dirty: true, editSeq: 4 } },
+    });
+  });
+
+  test('broken data is not used', () => {
+    for (const bad of [null, 'x', 7, {}, { days: 'x' }, { days: { '2026-11-23': null } }]) assert.equal(readSavedState(bad), null);
   });
 });

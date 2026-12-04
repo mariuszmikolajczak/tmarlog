@@ -17,8 +17,7 @@ import {
   countPending,
   dayData,
   emptySyncState,
-  forUser,
-  needsMerge,
+  lostOnLogin,
   markDirty,
   onMissing,
   onPushConflict,
@@ -41,8 +40,6 @@ import {
  */
 
 const SYNC_KEY = 'tmarlog/sync/v1';
-/** Copy of the local DB taken right before it is merged into an account (importable as JSON). */
-export const PRE_SYNC_BACKUP_KEY = 'tmarlog/db/pre-sync-backup';
 /** Versions the user did not choose when resolving conflicts (newest first, capped). */
 export const CONFLICT_COPIES_KEY = 'tmarlog/conflict-copies/v1';
 const EDIT_DELAY = 3000;
@@ -55,7 +52,8 @@ export type SyncPhase =
   | 'syncing'
   | 'offline' // no connection; retrying later
   | 'error' // server refused or failed; retrying later
-  | 'update-app'; // server has data in a newer format; sync stopped
+  | 'update-app' // server has data in a newer format; sync stopped
+  | 'confirm-login'; // login to another account would delete unsent days: waiting for confirmLogin()
 
 export type SyncStatus = {
   phase: SyncPhase;
@@ -64,11 +62,19 @@ export type SyncStatus = {
   /** Days where the server and this device disagree; waiting for the user's choice. */
   conflicts: number;
   lastSync: number | null;
+  /** The saved sync state is loaded (until then `account` is unknown). */
+  ready: boolean;
+  /** Account the journal on this device belongs to; stays when the session expires. */
+  account: { id: string; email: string | null } | null;
+  /** With 'confirm-login': days the new login would delete. */
+  loginLoss: number;
 };
 
 type Host = {
   getDb: () => Db | null;
   applyRemote: (days: { date: string; exercises: Exercise[] }[]) => Promise<void>;
+  /** Clears the journal and this app's stored data, except the session (another account logs in). */
+  reset: () => Promise<void>;
 };
 
 // ---- State + persistence ----------------------------------------------------
@@ -86,6 +92,7 @@ const loading = AsyncStorage.getItem(SYNC_KEY)
     loaded = true;
     if (queuedDates.length) setState(markDirty(state, queuedDates));
     queuedDates = [];
+    emit();
   });
 
 // Writes are chained so the newest state always lands last.
@@ -106,11 +113,20 @@ function setState(next: SyncState) {
 
 let phase: SyncPhase = 'off';
 let lastSync: number | null = null;
-let status: SyncStatus = { phase, pending: 0, conflicts: 0, lastSync };
+let loginLoss = 0;
+let status: SyncStatus = { phase, pending: 0, conflicts: 0, lastSync, ready: false, account: null, loginLoss };
 const listeners = new Set<() => void>();
 
 function emit() {
-  status = { phase, pending: countPending(state), conflicts: countConflicts(state), lastSync };
+  status = {
+    phase,
+    pending: countPending(state),
+    conflicts: countConflicts(state),
+    lastSync,
+    ready: loaded,
+    account: state.userId ? { id: state.userId, email: state.email } : null,
+    loginLoss,
+  };
   listeners.forEach((l) => l());
 }
 
@@ -132,12 +148,15 @@ export const useSyncStatus = () => useSyncExternalStore(subscribe, () => status)
 
 let host: Host | null = null;
 let userId: string | null = null;
+let userEmail: string | null = null;
+/** The user agreed that this login deletes the other journal's unsent days. */
+let loginConfirmed = false;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let running = false;
 let again = false;
 let attempt = 0; // consecutive failures, for the retry delay
 
-/** Called by storage for every local edit (logged in or not: a later login uploads them). */
+/** Called by storage for every local edit (also while the session is expired: uploaded after login). */
 export function markLocalChange(dates: string[]) {
   if (!loaded) {
     queuedDates.push(...dates);
@@ -163,10 +182,13 @@ export function syncNow() {
   schedule(0);
 }
 
-function setUser(id: string | null) {
+function setUser(id: string | null, email: string | null) {
+  userEmail = email;
   if (id === userId) return;
   userId = id;
   attempt = 0;
+  loginConfirmed = false;
+  loginLoss = 0;
   if (id) {
     schedule(0);
   } else {
@@ -199,7 +221,7 @@ export async function syncBeforeLogout(): Promise<number> {
  * the stored keys (storage's clearAll).
  */
 export async function stopAndForgetSync() {
-  setUser(null);
+  setUser(null, null);
   state = emptySyncState();
   queuedDates = [];
   lastSync = null;
@@ -244,6 +266,16 @@ export async function chooseVersion(date: string, choice: ConflictChoice): Promi
   return true;
 }
 
+/**
+ * 'confirm-login' answered yes: delete the other journal and load this account's. (No = log out:
+ * the device goes back to how it was.)
+ */
+export function confirmLogin() {
+  if (phase !== 'confirm-login') return;
+  loginConfirmed = true;
+  syncNow();
+}
+
 /** The account changed (logout / other login) while a request was in flight: drop its result. */
 class Stale extends Error {}
 
@@ -262,14 +294,23 @@ async function run() {
   };
   try {
     await loading;
-    if (needsMerge(state, uid)) {
-      // Login merges this device's days into the account: keep a copy first. No backup, no merge
-      // (a failed write throws, and the run is retried). An empty DB keeps the earlier copy.
-      const db = check().getDb()!;
-      if (Object.keys(db.weeks).length > 0) await AsyncStorage.setItem(PRE_SYNC_BACKUP_KEY, JSON.stringify(db));
+    if (state.userId !== uid) {
+      // The journal on the device belongs to another account (or to none): this account's comes
+      // from the server. Deleting days that exist nowhere else needs the user's yes (confirmLogin).
+      const loss = lostOnLogin(state, uid, check().getDb()!);
+      if (loss > 0 && !loginConfirmed) {
+        loginLoss = loss;
+        setPhase('confirm-login');
+        return;
+      }
+      loginConfirmed = false;
+      loginLoss = 0;
+      // The sync state is written only after the old data is gone (setState waits for dbSaved).
+      dbSaved = check().reset();
+      setState(emptySyncState(uid, userEmail));
+    } else if (state.email !== userEmail) {
+      setState({ ...state, email: userEmail });
     }
-    // Same tick as reading the DB, so the queued days match it.
-    setState(forUser(state, uid, check().getDb()!));
     await push(check);
     await pull(check);
     attempt = 0;
@@ -348,19 +389,28 @@ async function pull(check: () => Host) {
 
 /**
  * Connects the sync engine to the app's DB and the logged-in account.
- * Pass storage's stable getDb / applyRemote, and the user id (null when logged out).
+ * Pass storage's stable getDb / applyRemote / clearAll (as reset, keeping the session), and the
+ * logged-in user (null without a valid session).
  */
-export function useSync(getDb: Host['getDb'], applyRemote: Host['applyRemote'], ready: boolean, user: string | null) {
+export function useSync(
+  getDb: Host['getDb'],
+  applyRemote: Host['applyRemote'],
+  reset: Host['reset'],
+  ready: boolean,
+  user: { id: string; email: string } | null,
+) {
   useEffect(() => {
-    host = { getDb, applyRemote };
+    host = { getDb, applyRemote, reset };
     return () => {
       host = null;
     };
-  }, [getDb, applyRemote]);
+  }, [getDb, applyRemote, reset]);
 
+  const id = user?.id ?? null;
+  const email = user?.email ?? null;
   useEffect(() => {
-    if (ready) setUser(user);
-  }, [ready, user]);
+    if (ready) setUser(id, email);
+  }, [ready, id, email]);
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => {
